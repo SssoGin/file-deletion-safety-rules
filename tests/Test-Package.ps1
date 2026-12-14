@@ -103,6 +103,7 @@ $releaseNotesCandidate =
 $requiredRuntimeFiles = @(
     'policy/file-deletion-safety.md',
     'helpers/Recycle-Bin-Only.ps1',
+    'helpers/Quarantine.ps1',
     'adapters/codex.md',
     'adapters/claude.md',
     'adapters/opencode.md',
@@ -135,13 +136,14 @@ $manifestFileHashFailures = @($manifest.files.PSObject.Properties | ForEach-Obje
     }
 })
 $manifestIdentity =
-    [int] $manifest.schemaVersion -eq 2 -and
+    [int] $manifest.schemaVersion -eq 3 -and
     $manifest.version -cmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$' -and
     $englishReadme.Contains('**' + $manifest.version + '**') -and
     $chineseReadme.Contains('**' + $manifest.version + '**') -and
     [string]::Equals([string] $manifest.name, 'file-deletion-safety-rules', [StringComparison]::Ordinal)
 $policyHashPinned = [string]::Equals($policyHash, [string] $manifest.policy.sha256, [StringComparison]::OrdinalIgnoreCase)
-$policyHelperBinding = $policyText.Contains([string] $manifest.helper.sha256) -and $policyText.Contains('`$R`')
+$policyHelperBinding = $policyText.Contains([string] $manifest.helper.sha256) -and $policyText.Contains('`$R`') -and
+    $policyText.Contains([string] $manifest.quarantine.sha256) -and $manifest.files.'helpers/Quarantine.ps1' -eq $manifest.quarantine.sha256
 $legacyV100 = @($manifest.legacyReceiptlessInstallations | Where-Object { $_.version -eq '1.0.0' })
 $legacyMigrationContract =
     $legacyV100.Count -eq 1 -and
@@ -215,11 +217,12 @@ $suites = [ordered]@{
     'HelperEvidence' = 9
     'Installer' = 22
     'Uninstaller' = 8
-    'Verifier' = 6
-    'ManifestContract' = 10
+    'Verifier' = 8
+    'ManifestContract' = 11
     'Antigravity' = 8
     'Qoder' = 13
-    'Preflight' = 25
+    'Preflight' = 28
+    'Quarantine' = 42
     'Workflow' = 17
     'Transaction' = 5
 }

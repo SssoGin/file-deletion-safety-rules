@@ -1,3 +1,25 @@
+# v1.3.1 — Centralized quarantine / 集中隔离
+
+## English
+
+- Use `& "$HOME\.agents\Quarantine.ps1"` to list batches across local fixed NTFS drives. New batches live under one private `.deletion-quarantine` per volume. Existing project-local batches stay in place.
+- Keep original paths, numbered destinations, counts and SHA-256 fingerprints in each batch. Verify contents, preview a full or selective restore and stop on path conflicts or drift. Reviewed internal junctions are moved with their containing directory without following them.
+- Isolate and Restore default to preview. Applying requires the same batch ID and reviewed plan hash. Quarantine frees no disk space. No cross-volume copy, automatic purge or permanent deletion was added.
+- Upgrade v1.3.0 through the existing six-client installation workflow. The receipt now tracks both helpers. Quarantine requires PowerShell 7.2 or later. The Recycle Bin helper protects quarantine directories and requires a fresh compatibility check after upgrading.
+
+## 简体中文
+
+- 运行 `& "$HOME\.agents\Quarantine.ps1"` 可查看各本地固定 NTFS 卷上的批次。新批次集中在原盘根部的私有 `.deletion-quarantine`。旧版分散隔离目录保持原位。
+- 每批记录原路径、编号落点、数量和 SHA-256 指纹。支持核验、整批恢复和按编号恢复。发现内容变化、原位置被占用或链接越界时停止。已核验的内部 Junction 随目录移动，不跟随入口。
+- 隔离和恢复默认只预览，执行须提供同一批次号和已审阅的计划哈希。隔离不释放磁盘空间，不跨盘复制，不自动清空或永久删除。
+- v1.3.0 可通过原六端安装流程升级。安装回执同时校验两个工具。集中隔离需要 PowerShell 7.2 或更高版本。回收脚本新增隔离区保护，升级后实际回收前须重新验证同卷兼容性。
+
+Quarantine SHA-256 / 隔离脚本哈希 `51D931E59E92C7EC6177C0A0DC825D51F0E0FF90349771E52746696AC02C6B73`
+
+Recycle Bin SHA-256 / 回收站脚本哈希 `D2B36FF23CB171CF288C46B9E2805FF2360D037F531031F8253C01F67CF8ABDA`
+
+---
+
 # v1.3.0 — Qoder International and shared installer / Qoder 国际版与安装流程重构
 
 ## English

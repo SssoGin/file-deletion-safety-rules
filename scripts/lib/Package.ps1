@@ -90,20 +90,22 @@ function Assert-ManifestContract {
     param($Manifest, [string[]] $Libraries)
 
     Assert-ObjectKeys $Manifest @('schemaVersion','name','version','displayName','platform','files',
-        'sharedInstallDirectory','policy','helper','unsupportedUnmanagedHeadings','legacyReceiptlessInstallations',
+        'sharedInstallDirectory','policy','helper','quarantine','unsupportedUnmanagedHeadings','legacyReceiptlessInstallations',
         'receipt','managedMarkers','tools') 'Manifest'
     foreach ($field in @($Manifest.name, $Manifest.platform, $Manifest.sharedInstallDirectory, $Manifest.policy.source,
         $Manifest.helper.source, $Manifest.policy.installedName, $Manifest.helper.installedName,
+        $Manifest.quarantine.source, $Manifest.quarantine.installedName,
         $Manifest.receipt.installedName, $Manifest.managedMarkers.begin, $Manifest.managedMarkers.end)) {
         if ($field -isnot [string]) { throw 'Manifest identities, paths and markers must be strings.' }
     }
-    if ($Manifest.schemaVersion -isnot [long] -or $Manifest.schemaVersion -ne 2 -or
+    if ($Manifest.schemaVersion -isnot [long] -or $Manifest.schemaVersion -ne 3 -or
         $Manifest.name -cne 'file-deletion-safety-rules' -or $Manifest.platform -cne 'windows' -or
         -not (Test-PackageVersion $Manifest.version)) {
         throw 'Package manifest identity is invalid.'
     }
     Assert-ObjectKeys $Manifest.policy @('source','installedName','sha256') 'Manifest policy'
     Assert-ObjectKeys $Manifest.helper @('source','installedName','sha256') 'Manifest helper'
+    Assert-ObjectKeys $Manifest.quarantine @('source','installedName','sha256') 'Manifest quarantine'
     Assert-ObjectKeys $Manifest.receipt @('installedName') 'Manifest receipt'
     Assert-ObjectKeys $Manifest.managedMarkers @('begin','end') 'Manifest markers'
     if (-not [string]::Equals($Manifest.sharedInstallDirectory, '.agents', [StringComparison]::Ordinal) -or
@@ -111,6 +113,8 @@ function Assert-ManifestContract {
         -not [string]::Equals($Manifest.policy.installedName, 'file-deletion-safety.md', [StringComparison]::Ordinal) -or
         -not [string]::Equals($Manifest.helper.source, 'helpers/Recycle-Bin-Only.ps1', [StringComparison]::Ordinal) -or
         -not [string]::Equals($Manifest.helper.installedName, 'Recycle-Bin-Only.ps1', [StringComparison]::Ordinal) -or
+        -not [string]::Equals($Manifest.quarantine.source, 'helpers/Quarantine.ps1', [StringComparison]::Ordinal) -or
+        -not [string]::Equals($Manifest.quarantine.installedName, 'Quarantine.ps1', [StringComparison]::Ordinal) -or
         -not [string]::Equals($Manifest.receipt.installedName, 'file-deletion-safety-rules.install.json', [StringComparison]::Ordinal)) {
         throw 'Package manifest install paths are invalid.'
     }
@@ -121,7 +125,7 @@ function Assert-ManifestContract {
 
     $catalog = Get-ToolCatalog
     Assert-ObjectKeys $Manifest.tools @($catalog.Keys) 'Manifest tools'
-    $runtime = @('policy/file-deletion-safety.md','helpers/Recycle-Bin-Only.ps1','safety.ps1',
+    $runtime = @('policy/file-deletion-safety.md','helpers/Recycle-Bin-Only.ps1','helpers/Quarantine.ps1','safety.ps1',
         'scripts/Install-FileDeletionSafetyRules.ps1','scripts/Uninstall-FileDeletionSafetyRules.ps1',
         'scripts/Verify-FileDeletionSafetyRules.ps1','scripts/Format-CleanupLocation.ps1') + $Libraries
     foreach ($name in $catalog.Keys) {
@@ -135,7 +139,7 @@ function Assert-ManifestContract {
         $runtime += $catalog[$name].Adapter
     }
     Assert-ObjectKeys $Manifest.files $runtime 'Manifest runtime files'
-    foreach ($definition in @($Manifest.policy, $Manifest.helper)) {
+    foreach ($definition in @($Manifest.policy, $Manifest.helper, $Manifest.quarantine)) {
         if (-not (Test-Sha256 $definition.sha256) -or $definition.sha256 -ne $Manifest.files.($definition.source)) {
             throw 'Package manifest policy/helper hashes must match the runtime file set.'
         }
@@ -185,8 +189,10 @@ function Read-SafetyPackage {
         $files[$entry.Name] = $file
     }
     $policy = (Read-StrictText $files[$manifest.policy.source]).Text
-    if (-not $policy.Contains($files[$manifest.helper.source].State.Sha256)) {
-        throw 'The policy does not pin this helper.'
+    foreach ($spec in @($manifest.helper, $manifest.quarantine)) {
+        if (-not $policy.Contains($files[$spec.source].State.Sha256)) {
+            throw "The policy does not pin $($spec.source)."
+        }
     }
     $templates = @{}
     foreach ($name in (Get-ToolCatalog).Keys) {

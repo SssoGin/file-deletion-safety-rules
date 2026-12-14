@@ -58,8 +58,10 @@ function Assert-RejectedPackage {
         $result.Message -like $ExpectedReason) "Expected rejection '$ExpectedReason'. Got $($result | ConvertTo-Json -Depth 4)"
 }
 
-[IO.File]::WriteAllText($copy, $original.Replace('"schemaVersion": 2,','"schemaVersion": 2, "schemaVersion": 2,'))
+[IO.File]::WriteAllText($copy, $original.Replace('"schemaVersion": 3,','"schemaVersion": 3, "schemaVersion": 3,'))
 Assert-RejectedPackage '*Duplicate JSON property*'
+[IO.File]::WriteAllText($copy, $original.Replace('"Quarantine.ps1"','"unmanaged.ps1"'))
+Assert-RejectedPackage '*install paths are invalid*'
 [IO.File]::WriteAllText($copy, $original.Replace('.codex/AGENTS.md','../other/AGENTS.md'))
 Assert-RejectedPackage '*paths are invalid*'
 [IO.File]::WriteAllText($copy, $original.Replace('.qoder/AGENTS.md','.qoder-cn/AGENTS.md'))
@@ -84,5 +86,5 @@ Assert-RejectedPackage '*hash mismatch*Transaction.ps1*'
     Passed = $true
     Test = 'ManifestContract'
     TestRoot = $testRoot
-    Cases = 10
+    Cases = 11
 } | ConvertTo-Json -Compress

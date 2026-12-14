@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**1.3.0** manages a shared Windows deletion policy and Recycle Bin helper for Codex, Claude Code, OpenCode, DeepSeek Harness, Antigravity and Qoder International.
+**1.3.1** manages a shared Windows deletion policy, Recycle Bin helper and quarantine tool for Codex, Claude Code, OpenCode, DeepSeek Harness, Antigravity and Qoder International.
 
 ## Check the profile first
 
@@ -29,7 +29,7 @@ Open PowerShell 7 at the package root. The default command only reads the six cl
 
 - Tool names are case-insensitive and can be comma-separated. Use `All` alone. The new Install and Uninstall commands require an explicit selection. Verify defaults to all six clients. For a partial installation, pass `-Tool` or use Status.
 - To work in another existing profile on a fixed local volume, use `-UserProfileRoot` consistently. Use `-Language en` or `-Language zh-CN` for console output. Use `-Json` for scripts.
-- An upgrade for one client can change the policy and helper shared with other clients. Preview lists the resulting client set. Uninstall retains shared files by default. `-RemoveSharedFiles` moves them to a transaction backup only when ownership is verified and no blocks will remain.
+- An upgrade for one client can change the policy and helpers shared with other clients. Preview lists the resulting client set. Uninstall retains shared files by default. `-RemoveSharedFiles` moves them to a transaction backup only when ownership is verified and no blocks will remain.
 - No accounts, credentials, client settings or services are configured. Verification checks file contents. Model behavior and Recycle Bin availability require separate checks.
 
 ### Client locations and personal rules
@@ -58,6 +58,32 @@ Antigravity uses `~/.gemini/GEMINI.md`. See the [rules documentation](https://an
 | Delete permanently or free disk space | C, review the exact selection and irreversible impact before confirming | Bypasses the Recycle Bin, no recovery by the agent |
 
 New conversations start with protection on. Direct commands include “Query file deletion safety rules status”, “Disable file deletion safety rules” and “Enable file deletion safety rules”. Questions, quotations, negatives and ambiguous language do not switch the state. A change only affects operations that have not started. It remains local to the conversation and is never stored on disk. New sessions and uncertain restored sessions default to on. Other permissions and project rules still apply.
+
+### Find, verify and restore quarantined items
+
+Ask your agent to list batches across drives, verify one batch or preview recovery of a specific item. Each local fixed NTFS volume has one private `.deletion-quarantine` at its root. Two files named `old.log` from different folders can share a batch as `0001__old.log` and `0002__old.log`. Each batch holds a private `manifest.json` with original paths, counts and content fingerprints. Existing project-local batches stay in place. The tool never scans projects for old batches.
+
+These read-only examples require PowerShell 7.2 or later on Windows. Substitute the actual paths, drive and batch ID.
+
+```powershell
+$q = Join-Path $HOME '.agents\Quarantine.ps1'
+& $q
+& $q List -Drive D -Json
+& $q Inspect -Drive D -BatchId 20260805T130000Z-a1b2c3d4 -Json
+& $q Restore -Drive D -BatchId 20260805T130000Z-a1b2c3d4 -Index 2 -Json
+& $q Isolate -LiteralPath 'D:\Build\old.log','D:\Logs\old.log' -ProtectedRoot 'D:\Build' -Json
+```
+
+| Task | What to check |
+|---|---|
+| Find a batch | List reports recorded bytes and payload presence. `PRESENT`, `PARTIAL` and `RECORD_ONLY` indicate all, some or no payloads present. Use `Inspect` for content verification. Missing data alone proves no recovery |
+| Apply a reviewed preview | First review the cleanup card or restore list and confirm authorization. Repeat the same parameters with the preview's `-BatchId` and `-Apply <PlanSha256>`. Supply the ID once. Restore defaults to the whole batch unless you specify `-Index` |
+| Verify results | Require exit code 0 and `QUARANTINED_VERIFIED` or `RESTORED_VERIFIED`. After an interruption check both locations by index before proceeding |
+| Handle exceptions | Select one volume per move. Different drives can share a batch ID. Use `-AllowInternalJunction` only for reviewed junctions inside the selected directory with targets in that directory. Absolute links may temporarily break. The helper rejects conflicts, unsafe roots and escaping links |
+
+A selected parent containing old quarantine directories is blocked by default. Review every nested store and its recovery needs first. Only the exact approved absolute paths may be passed to `-ReviewedNestedQuarantine`. Extra or missing paths, substitutes and direct store selection are rejected. `Inspect` reports payload `State` separately from destination `OriginState`. `BLOCKED` signals an occupied or unsafe restore location.
+
+Quarantine frees no space. Keep the manifest private. It remains available for recovery review after a restore. Disposal of data or records needs separate authorization. No automatic expiration, purge or permanent deletion is provided.
 
 ### Cleanup confirmation
 
@@ -127,7 +153,7 @@ git clone https://github.com/SssoGin/file-deletion-safety-rules.git
 Set-Location .\file-deletion-safety-rules
 ```
 
-You can also extract the complete source ZIP. Preserve relative paths for `safety.ps1`, `scripts/lib`, the original entry points, adapters, policy, helper and `manifest.json`. Check `manifest.json` for the package version.
+You can also extract the complete source ZIP. Preserve relative paths for `safety.ps1`, `scripts/lib`, the original entry points, adapters, policy, both helpers and `manifest.json`. Check `manifest.json` for the package version.
 
 Automation can continue using `scripts/Install-FileDeletionSafetyRules.ps1`, `scripts/Verify-FileDeletionSafetyRules.ps1` and `scripts/Uninstall-FileDeletionSafetyRules.ps1`. They keep JSON output and the `All` default. Install and Uninstall default to `-Mode Preview`. After review use `-Mode Apply -ExpectedPlanSha256 <reviewed hash>`. The new command uses `-Apply <reviewed hash>` for the same operation. Both interfaces accept the same plan for the same package and arguments. Management exit codes are 0 for success, 1 for errors, 2 for refused plans or completed rollback, and 3 for incomplete rollback.
 
@@ -147,8 +173,9 @@ Automation can continue using `scripts/Install-FileDeletionSafetyRules.ps1`, `sc
 | Reviewed operations, writes, backups and recovery | `Plan.ps1` and `Transaction.ps1` |
 | Status and strict verification results | `Commands.ps1` |
 | Cleanup confirmation and recycling constraints | `policy/file-deletion-safety.md` and `helpers/Recycle-Bin-Only.ps1` |
+| Centralized quarantine, batch inventory and restore | `helpers/Quarantine.ps1` and `tests/Test-Quarantine.ps1` |
 
-Shared scripts live in `scripts/lib`. The earlier entry points forward arguments. The installed helper remains standalone. When changing the helper, verify its behavior, update its hash in the policy and version notes, then refresh the runtime digests in `manifest.json`.
+Shared scripts live in `scripts/lib`. The earlier entry points forward arguments. Both installed helpers are standalone. When changing either helper, verify its behavior, update its hash in the policy and version notes, then refresh the runtime digests in `manifest.json`.
 
 ## Local tests
 

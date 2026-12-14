@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**1.3.0** 适用于 Windows 上的 Codex、Claude Code、OpenCode、DeepSeek Harness、Antigravity 和 Qoder 国际版。
+**1.3.1** 适用于 Windows 上的 Codex、Claude Code、OpenCode、DeepSeek Harness、Antigravity 和 Qoder 国际版。
 
 ## 先看状态，再决定改什么
 
@@ -29,7 +29,7 @@
 
 - 工具名忽略大小写，支持逗号分隔。`All` 必须单独使用。新入口对安装和卸载要求明确选择工具。`Verify` 不指定工具时要求六端全部安装，部分安装请指定工具或用 `Status`。
 - `-UserProfileRoot` 可指定现有本地固定卷上的独立用户目录。预览和执行必须使用相同目录。`-Language zh-CN` 或 `-Language en` 切换终端语言。`-Json` 输出机器可读结果。
-- 六端共享一份策略和 helper。升级其中一端可能更新其他已装工具使用的共享文件，预览会列出最终的工具集合。默认卸载保留共享文件。只有最后一个规则块也将移除且所有权校验通过时，`-RemoveSharedFiles` 才能将共享文件移入事务备份。
+- 六端共享一份策略和两个独立工具。升级其中一端可能更新其他已装工具使用的共享文件，预览会列出最终的工具集合。默认卸载保留共享文件。只有最后一个规则块也将移除且所有权校验通过时，`-RemoveSharedFiles` 才能将共享文件移入事务备份。
 - 本包不会修改账号、凭据、客户端设置或服务。安装不代表模型一定遵守规则，也不保证当前环境可自动使用回收站。
 
 ### 六端入口与个人规则
@@ -58,6 +58,32 @@ Antigravity 使用 `~/.gemini/GEMINI.md`，参见[规则文档](https://antigrav
 | 永久删除、彻底删除、清理空间 | C，先展示精确范围和不可恢复影响，取得相应确认 | 不进回收站，Agent 无法恢复 |
 
 新会话默认开启。可以直接说「查询文件安全删除规则状态」「关闭文件安全删除规则」「启用文件安全删除规则」。只有直接、明确的命令才切换。问句、引用、否定和含义不清的表达不切换。关闭只对当前会话中尚未开始的操作有效，不落盘，不跨客户端。新会话、切换 Agent 或恢复后状态不明确时默认开启。其他权限和项目要求仍有效。
+
+### 在一个入口查找、核验和恢复隔离项
+
+可以直接对 Agent 说「列出所有隔离批次」「核对 D 盘上次隔离的内容」或「只预览恢复该批第 2 项」。新隔离统一放到原盘根部的 `.deletion-quarantine`。同一批来自不同目录的同名文件保留编号，如 `0001__old.log` 和 `0002__old.log`。每批一份私有 `manifest.json` 记录原位置、统计和内容指纹。不会在项目里新建隔离目录，也不会自动查找或搬迁旧隔离区。
+
+以下命令只读，需要 Windows 上的 PowerShell 7.2 或更高版本。将示例盘符、批次号和路径换成实际值。
+
+```powershell
+$q = Join-Path $HOME '.agents\Quarantine.ps1'
+& $q
+& $q List -Drive D -Json
+& $q Inspect -Drive D -BatchId 20260805T130000Z-a1b2c3d4 -Json
+& $q Restore -Drive D -BatchId 20260805T130000Z-a1b2c3d4 -Index 2 -Json
+& $q Isolate -LiteralPath 'D:\Build\old.log','D:\Logs\old.log' -ProtectedRoot 'D:\Build' -Json
+```
+
+| 想做什么 | 需要知道的事 |
+|---|---|
+| 查看批次 | 默认汇总固定盘。大小取自清单。`PRESENT` 表示各项都在，`PARTIAL` 表示部分在位，`RECORD_ONLY` 表示只剩记录。用 `Inspect` 核验实际内容，缺项不能当作已恢复 |
+| 确认后执行 | 核对第 2 节清理确认卡或恢复清单。沿用同一组参数，提供预览的 `-BatchId` 和 `-Apply <PlanSha256>`。恢复时已有批次号，无须重复传参。省略 `-Index` 会选择整批 |
+| 检查结果 | 退出码 0 且返回 `QUARANTINED_VERIFIED` 或 `RESTORED_VERIFIED` 才算对应操作成功。失败后先按编号核对原处和隔离区，不重跑整批 |
+| 处理例外 | 每次移动限一个本地固定 NTFS 卷。不同盘可共用批次号。只有已逐个确认的目录内部 Junction 才用 `-AllowInternalJunction`。绝对链接在隔离时可能暂时失效。拒绝覆盖、跨卷复制、未知权限和越界链接 |
+
+若已确认的完整目录含旧隔离区，默认停止。只有逐个核对旧区用途、备份和恢复位置后，才能在确认卡中单列范围，传入 `-ReviewedNestedQuarantine` 的精确绝对路径数组。遗漏、多报、父目录替代或直接选中隔离区都会被拒绝。`Inspect` 分别报告隔离内容的 `State` 和恢复位置的 `OriginState`，`BLOCKED` 表示原位置已占用或无法安全使用。
+
+隔离不释放空间。清单含原始路径，请勿分享或提交。恢复后保留清单用于核对，工具没有自动过期、清空或永久删除入口。清理旧批次或剩余记录需单独核对授权。
 
 ### 清理确认
 
@@ -127,7 +153,7 @@ git clone https://github.com/SssoGin/file-deletion-safety-rules.git
 Set-Location .\file-deletion-safety-rules
 ```
 
-也可解压完整源码 ZIP。保留 `safety.ps1`、`scripts/lib`、原入口、适配器、策略、helper 和 `manifest.json` 的相对位置。以包内 `manifest.json` 确认版本。
+也可解压完整源码 ZIP。保留 `safety.ps1`、`scripts/lib`、原入口、适配器、策略、两个工具脚本和 `manifest.json` 的相对位置。以包内 `manifest.json` 确认版本。
 
 已有自动化仍可使用 `scripts/Install-FileDeletionSafetyRules.ps1`、`scripts/Verify-FileDeletionSafetyRules.ps1` 和 `scripts/Uninstall-FileDeletionSafetyRules.ps1`。这三个入口默认工具仍为 `All`，输出 JSON。安装与卸载默认 `-Mode Preview`，明确确认后使用 `-Mode Apply -ExpectedPlanSha256 <已审阅哈希>`。新入口以 `-Apply <已审阅哈希>` 表达同一操作。两种入口可交叉使用同一版的同一计划。管理脚本退出码 0 表示调用成功，1 表示错误，2 表示计划被拒绝或事务已回滚，3 表示回滚未完整恢复。
 
@@ -147,8 +173,9 @@ Set-Location .\file-deletion-safety-rules
 | 预览范围、写入、备份与回滚 | `Plan.ps1`、`Transaction.ps1` |
 | 状态与严格验证的 JSON 结果 | `Commands.ps1` |
 | 清理确认卡和实际回收限制 | `policy/file-deletion-safety.md`、`helpers/Recycle-Bin-Only.ps1` |
+| 集中隔离、批次查询和按编号恢复 | `helpers/Quarantine.ps1`、`tests/Test-Quarantine.ps1` |
 
-共享脚本位于 `scripts/lib`。安装、卸载和验证的旧入口只负责转发参数。helper 仍可独立安装，不加载这些共享脚本。更改 helper 时，先核对行为，再同步策略与版本说明里的 helper 哈希，最后更新 `manifest.json` 的运行时摘要。
+共享脚本位于 `scripts/lib`。安装、卸载和验证的旧入口只负责转发参数。两个工具脚本独立运行，不加载这些共享脚本。更改 helper 时，先核对行为，再同步策略与版本说明里的 helper 哈希，最后更新 `manifest.json` 的运行时摘要。
 
 ## 本地测试
 

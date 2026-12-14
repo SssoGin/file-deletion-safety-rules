@@ -136,7 +136,7 @@ function Read-ProfileSnapshot {
 
     $manifest = $Package.Manifest
     $shared = [ordered]@{}
-    foreach ($kind in @('Policy','Helper','Receipt')) {
+    foreach ($kind in @('Policy','Helper','Quarantine','Receipt')) {
         $relative = $manifest.sharedInstallDirectory + '/' + $manifest.$kind.installedName
         $shared[$kind] = Read-FileSnapshot (Resolve-ChildPath $Root $relative $kind)
     }

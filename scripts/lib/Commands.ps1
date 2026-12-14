@@ -51,14 +51,14 @@ function Test-SafetyInstallation {
             Passed = $true
             Detail = @{ SchemaVersion = $manifest.schemaVersion; Name = $manifest.name; Version = $manifest.version }
         }
-        foreach ($kind in @('Policy','Helper')) {
+        foreach ($kind in @('Policy','Helper','Quarantine')) {
             $spec = $manifest.$kind
             New-HashCheck "Package$($kind)Hash" $spec.sha256 $Package.Files[$spec.source]
         }
         foreach ($entry in $manifest.files.PSObject.Properties) {
             New-HashCheck ('PackageFileHash:' + $entry.Name) $entry.Value $Package.Files[$entry.Name]
         }
-        foreach ($kind in @('Policy','Helper')) {
+        foreach ($kind in @('Policy','Helper','Quarantine')) {
             New-HashCheck "Installed$($kind)Hash" $manifest.$kind.sha256 $Snapshot.Shared[$kind]
         }
         foreach ($adapter in $Snapshot.Adapters) {

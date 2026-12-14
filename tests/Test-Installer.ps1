@@ -169,7 +169,7 @@ Assert-True -Condition ($tamperedReceiptPreviewResult.ExitCode -ne 0 -and $tampe
 $duplicateReceiptProfile = New-InstalledProfile -TestRoot $testRoot -InstallerPath $installerPath
 $duplicateReceiptPath = Join-Path $duplicateReceiptProfile '.agents\file-deletion-safety-rules.install.json'
 $duplicateReceiptText = Get-Content -Raw -LiteralPath $duplicateReceiptPath -Encoding utf8
-$duplicateReceiptText = $duplicateReceiptText.Replace('"SchemaVersion": 1,', '"SchemaVersion": 1,' + "`n" + '  "SchemaVersion": 1,')
+$duplicateReceiptText = $duplicateReceiptText.Replace('"SchemaVersion": 2,', '"SchemaVersion": 2,' + "`n" + '  "SchemaVersion": 2,')
 [IO.File]::WriteAllText($duplicateReceiptPath, $duplicateReceiptText, [Text.UTF8Encoding]::new($false))
 $duplicateReceiptPreviewResult = Invoke-PowerShellFile -LiteralPath $installerPath -Arguments @('-Mode', 'Preview', '-Tool', 'Codex', '-UserProfileRoot', $duplicateReceiptProfile)
 $duplicateReceiptPreview = Convert-ResultJson -ProcessResult $duplicateReceiptPreviewResult

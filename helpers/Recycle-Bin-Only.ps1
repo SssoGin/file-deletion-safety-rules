@@ -221,6 +221,11 @@ function Get-TargetSnapshot {
         $directoryPath = $pendingDirectories.Pop()
         $children = @(Get-ChildItem -LiteralPath $directoryPath -Force -ErrorAction Stop)
         foreach ($child in $children) {
+            if ($child.Name -eq '.deletion-quarantine') {
+                $message = 'The directory contains a protected quarantine. Review that batch separately.'
+                if ($ThrowOnUnsafe) { throw $message }
+                Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message $message
+            }
             if ($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
                 $message = "A descendant is a reparse point: $($child.FullName)"
                 if ($ThrowOnUnsafe) { throw $message }
@@ -569,6 +574,9 @@ function Get-CheckedRecycleTarget {
         Stop-Safely -ErrorCode 'TARGET_NOT_FOUND' -Message 'The target does not exist.'
     }
     $volumeRoot = [System.IO.Path]::GetPathRoot($normalizedPath)
+    if ($normalizedPath.Split('\') -contains '.deletion-quarantine') {
+        Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message 'Quarantine files cannot be recycled by this helper.'
+    }
 
     $targetItem = Get-Item -LiteralPath $normalizedPath -Force -ErrorAction Stop
     Assert-TargetReparseSafe -TargetItem $targetItem

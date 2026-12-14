@@ -40,7 +40,7 @@ Assert-True -Condition ($successPreviewResult.ExitCode -eq 0 -and [string] $succ
 $successApplyResult = Invoke-PowerShellFile -LiteralPath $uninstallerPath -Arguments @('-Mode', 'Apply', '-Tool', 'All', '-UserProfileRoot', $successProfile, '-RemoveSharedFiles', '-ExpectedPlanSha256', [string] $successPreview.PlanSha256)
 $successApply = Convert-ResultJson -ProcessResult $successApplyResult
 Assert-True -Condition ($successApplyResult.ExitCode -eq 0 -and $successApply.Status -eq 'APPLIED') -Message 'Bound uninstall Apply failed.'
-foreach ($sharedName in @('file-deletion-safety.md', 'Recycle-Bin-Only.ps1', 'file-deletion-safety-rules.install.json')) {
+foreach ($sharedName in @('file-deletion-safety.md', 'Recycle-Bin-Only.ps1', 'Quarantine.ps1', 'file-deletion-safety-rules.install.json')) {
     Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $successProfile ".agents\$sharedName"))) -Message "Shared file remained after safe uninstall: $sharedName"
 }
 $codexAfter = Get-Content -Raw -LiteralPath (Join-Path $successProfile '.codex\AGENTS.md') -Encoding utf8

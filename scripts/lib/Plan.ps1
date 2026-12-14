@@ -11,7 +11,7 @@ function New-FileChange {
     $before = $File.State
     $after = New-FileState -Bytes $Bytes
     if ($MoveToBackup) {
-        if ($after.Exists -or -not $before.Exists -or $Kind -notin @('Policy','Helper','Receipt')) {
+        if ($after.Exists -or -not $before.Exists -or $Kind -notin @('Policy','Helper','Quarantine','Receipt')) {
             throw 'Only existing shared files can be moved to a backup.'
         }
         $action = 'MoveToBackup'
@@ -64,7 +64,7 @@ function New-SafetyPlan {
         $afterTools = @((Get-ToolCatalog).Keys | Where-Object {
             $Snapshot.InstalledTools -ccontains $_ -or $SelectedTools -ccontains $_
         })
-        foreach ($kind in @('Policy','Helper')) {
+        foreach ($kind in @('Policy','Helper','Quarantine')) {
             $bytes = $Package.Files[$manifest.$kind.source].Bytes
             $changes.Add((New-FileChange $changes.Count $kind $shared[$kind] $bytes))
         }

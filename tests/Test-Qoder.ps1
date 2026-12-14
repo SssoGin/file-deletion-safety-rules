@@ -48,7 +48,7 @@ $original = "<!-- PERSONAL-AGENT-RULES:BEGIN -->`r`n原有规则`r`n<!-- PERSONA
 $before = (Get-FileHash -LiteralPath $config).Hash
 $pre = Invoke-IsolatedCommand Install 'Qoder' PREVIEW
 $adapter = @($pre.Plan.Operations | Where-Object Kind -eq 'Adapter')
-Assert-True ($adapter.Count -eq 1 -and $adapter[0].Path -ceq $config -and $pre.ChangeCount -eq 4 -and
+Assert-True ($adapter.Count -eq 1 -and $adapter[0].Path -ceq $config -and $pre.ChangeCount -eq 5 -and
     -not ($pre | ConvertTo-Json -Depth 12).Contains('原有规则')) 'The single-client plan leaked rules or targeted the wrong edition.'
 $cases.Add('PrivateTextStaysOutOfPlan')
 

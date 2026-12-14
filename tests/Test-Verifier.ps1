@@ -32,6 +32,14 @@ $validResult = Invoke-PowerShellFile -LiteralPath $verifierPath -Arguments @('-T
 $valid = Convert-ResultJson -ProcessResult $validResult
 Assert-True -Condition ($validResult.ExitCode -eq 0 -and $valid.Passed -and $valid.PackageVersion -eq $packageVersion) -Message 'A valid installation did not verify with its package version.'
 
+$quarantine = Join-Path $validProfile '.agents\Quarantine.ps1'
+Assert-True ((Get-FileHash -LiteralPath $quarantine).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $packageRoot 'helpers\Quarantine.ps1')).Hash) 'Quarantine helper not installed exactly.'
+[IO.File]::AppendAllText($quarantine, '# edited')
+$modified = Invoke-PowerShellFile $verifierPath @('-Tool','All','-UserProfileRoot',$validProfile)
+Assert-True ($modified.ExitCode -ne 0 -and -not (Convert-ResultJson $modified).Passed) 'Tampered quarantine helper passed verification.'
+$refused = Invoke-PowerShellFile $installerPath @('-Mode','Preview','-Tool','All','-UserProfileRoot',$validProfile)
+Assert-True ($refused.ExitCode -ne 0 -and (Convert-ResultJson $refused).Status -eq 'FAILED') 'Installer accepted an unowned quarantine helper.'
+
 $policyProfile = New-InstalledProfile -TestRoot $testRoot -InstallerPath $installerPath
 $policyPath = Join-Path $policyProfile '.agents\file-deletion-safety.md'
 [IO.File]::AppendAllText($policyPath, "`ntampered`n", [Text.UTF8Encoding]::new($false))
@@ -78,5 +86,5 @@ Assert-True -Condition ($junctionResult.ExitCode -ne 0 -and -not $junctionVerifi
     Passed = $true
     Test = 'VerifierIntegrity'
     TestRoot = $testRoot
-    Cases = 6
+    Cases = 8
 } | ConvertTo-Json -Compress

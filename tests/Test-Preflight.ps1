@@ -57,6 +57,14 @@ Assert-Refusal 'RejectRelativeParent' 'PATH_NOT_ABSOLUTE' { Get-CheckedRecycleTa
 Assert-Refusal 'RejectAlternateStream' 'ALTERNATE_STREAM_UNSUPPORTED' { Get-CheckedRecycleTarget ($file + ':stream') @() -UserTempScope }
 Assert-Refusal 'RejectWildcard' 'PATH_WILDCARD_UNSUPPORTED' { Get-CheckedRecycleTarget (Join-Path $temp '*') @() -UserTempScope }
 
+$holding = Join-Path $root 'project\.deletion-quarantine'
+[void] [IO.Directory]::CreateDirectory($holding)
+$held = Join-Path $holding 'manifest.json'
+[IO.File]::WriteAllText($held, '{}')
+Assert-Refusal 'NoRecycleOfQuarantine' 'PROTECTED_TARGET' { Get-CheckedRecycleTarget $holding @() }
+Assert-Refusal 'NoRecycleOfQuarantinedData' 'PROTECTED_TARGET' { Get-CheckedRecycleTarget $held @() }
+Assert-Refusal 'NoRecycleOfQuarantineParent' 'PROTECTED_TARGET' { Get-TargetSnapshot (Get-Item -LiteralPath (Split-Path -Parent $holding)) }
+
 foreach ($name in @('.qoder','.qoder-cn')) {
     $clientDir = Join-Path $temp $name
     [void] [IO.Directory]::CreateDirectory($clientDir)
