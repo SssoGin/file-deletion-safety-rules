@@ -1,16 +1,24 @@
 [CmdletBinding()]
-param()
+param([string] $FixtureParent)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $packageRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$testProfilePrefix = (Join-Path $packageRoot '.test-profile') + [IO.Path]::DirectorySeparatorChar
-$quarantineSegment = [IO.Path]::DirectorySeparatorChar + '.deletion-quarantine' + [IO.Path]::DirectorySeparatorChar
-$scripts = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -Filter '*.ps1' -File | Where-Object {
-    -not $_.FullName.StartsWith($testProfilePrefix, [StringComparison]::OrdinalIgnoreCase) -and
-    -not $_.FullName.Contains($quarantineSegment, [StringComparison]::OrdinalIgnoreCase)
-})
+. (Join-Path $PSScriptRoot 'TestSupport.ps1')
+
+# Enumerate source directories directly. Never traverse previous fixtures, client
+# backups, version-control metadata or quarantined trees to discover tests.
+$files = @(
+    Get-ChildItem -LiteralPath $packageRoot -File -Force
+    foreach ($subdirectory in @('adapters','helpers','policy','scripts','scripts/lib','tests','.github/workflows')) {
+        $directory = Join-Path $packageRoot $subdirectory
+        if (Test-Path -LiteralPath $directory -PathType Container) {
+            Get-ChildItem -LiteralPath $directory -File -Force
+        }
+    }
+)
+$scripts = @($files | Where-Object { $_.Extension -eq '.ps1' })
 $parserErrors = @()
 foreach ($script in $scripts) {
     $tokens = $null
@@ -34,12 +42,7 @@ $adapterFailures = @($adapterPaths | Where-Object {
     $content = Get-Content -Raw -LiteralPath $_ -Encoding utf8
     -not ($content.Contains([string] $manifest.managedMarkers.begin) -and $content.Contains([string] $manifest.managedMarkers.end) -and $content.Contains('{{POLICY_PATH}}'))
 })
-$packageTextFiles = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File | Where-Object {
-    $_.Extension -in @('.md', '.ps1', '.json', '.yml', '.yaml') -and
-    -not $_.FullName.StartsWith($testProfilePrefix, [StringComparison]::OrdinalIgnoreCase) -and
-    -not $_.FullName.Contains($quarantineSegment, [StringComparison]::OrdinalIgnoreCase) -and
-    $_.FullName -notlike '*\.git\*'
-})
+$packageTextFiles = @($files | Where-Object { $_.Extension -in @('.md','.ps1','.json','.yml','.yaml') })
 $packageTextPaths = @($packageTextFiles | ForEach-Object { $_.FullName })
 $privateUserPathPattern = '(?i)[A-Z]:\\Users\\(?!Public(?:\\|\b)|Default(?: User)?(?:\\|\b)|All Users(?:\\|\b)|<[^>]+>)[^\\\s`"'']+'
 $privatePathHits = @(Select-String -LiteralPath $packageTextPaths -Pattern $privateUserPathPattern -ErrorAction Stop)
@@ -105,9 +108,20 @@ $requiredRuntimeFiles = @(
     'adapters/opencode.md',
     'adapters/deepseek-harness.md',
     'adapters/antigravity.md',
+    'adapters/qoder.md',
     'scripts/Install-FileDeletionSafetyRules.ps1',
     'scripts/Uninstall-FileDeletionSafetyRules.ps1',
-    'scripts/Verify-FileDeletionSafetyRules.ps1'
+    'scripts/Verify-FileDeletionSafetyRules.ps1',
+    'safety.ps1',
+    'scripts/Format-CleanupLocation.ps1',
+    'scripts/lib/Files.ps1',
+    'scripts/lib/Package.ps1',
+    'scripts/lib/Profile.ps1',
+    'scripts/lib/Receipt.ps1',
+    'scripts/lib/Plan.ps1',
+    'scripts/lib/Transaction.ps1',
+    'scripts/lib/Commands.ps1',
+    'scripts/lib/Console.ps1'
 )
 $manifestFileNames = @($manifest.files.PSObject.Properties | ForEach-Object { $_.Name })
 $manifestFileCoverage =
@@ -122,55 +136,27 @@ $manifestFileHashFailures = @($manifest.files.PSObject.Properties | ForEach-Obje
 })
 $manifestIdentity =
     [int] $manifest.schemaVersion -eq 2 -and
-    [string]::Equals([string] $manifest.version, '1.2.1', [StringComparison]::Ordinal) -and
+    $manifest.version -cmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$' -and
+    $englishReadme.Contains('**' + $manifest.version + '**') -and
+    $chineseReadme.Contains('**' + $manifest.version + '**') -and
     [string]::Equals([string] $manifest.name, 'file-deletion-safety-rules', [StringComparison]::Ordinal)
 $policyHashPinned = [string]::Equals($policyHash, [string] $manifest.policy.sha256, [StringComparison]::OrdinalIgnoreCase)
 $policyHelperBinding = $policyText.Contains([string] $manifest.helper.sha256) -and $policyText.Contains('`$R`')
 $legacyV100 = @($manifest.legacyReceiptlessInstallations | Where-Object { $_.version -eq '1.0.0' })
-$installerText = Get-Content -Raw -LiteralPath (Join-Path $packageRoot 'scripts\Install-FileDeletionSafetyRules.ps1') -Encoding utf8
 $legacyMigrationContract =
     $legacyV100.Count -eq 1 -and
     [string]::Equals([string] $legacyV100[0].policySha256, 'D477A246B6B25B2619E1CD2792CEAF1851450DC2FB79AB4F5FC288023FC99614', [StringComparison]::OrdinalIgnoreCase) -and
     [string]::Equals([string] $legacyV100[0].helperSha256, 'AF7E87EC8E5B6160E85A2E8EB069DF23D6A91B6BE81E8B434F36FCF516867128', [StringComparison]::OrdinalIgnoreCase) -and
-    [string]::Equals([string] $legacyV100[0].unmanagedAdapterSha256, '318EEC7CE229B13BF02C669C6F80F09AA30313F969384AA5BFC4CA61B428F26B', [StringComparison]::OrdinalIgnoreCase) -and
-    $installerText.Contains('$isLegacyReceiptlessState') -and
-    $installerText.Contains('Receiptless legacy shared files have no exact package-managed or supported unmanaged tool block')
-$uninstallerText = Get-Content -Raw -LiteralPath (Join-Path $packageRoot 'scripts\Uninstall-FileDeletionSafetyRules.ps1') -Encoding utf8
-$uninstallerHasNoPermanentDelete =
-    -not $uninstallerText.Contains('Remove-' + 'Item') -and
-    -not $uninstallerText.Contains('[IO.File]::' + 'Delete') -and
-    -not $uninstallerText.Contains('[IO.Directory]::' + 'Delete')
-
-function Invoke-IsolatedTest {
-    param(
-        [Parameter(Mandatory)][string] $LiteralPath,
-        [string] $ProcessPath = (Get-Process -Id $PID).Path
-    )
-
-    $startInfo = [Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = $ProcessPath
-    $startInfo.UseShellExecute = $false
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-    [void] $startInfo.ArgumentList.Add('-NoProfile')
-    [void] $startInfo.ArgumentList.Add('-File')
-    [void] $startInfo.ArgumentList.Add($LiteralPath)
-
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $startInfo
-    [void] $process.Start()
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-    $process.WaitForExit()
-    $stdout = $stdoutTask.GetAwaiter().GetResult()
-    $stderr = $stderrTask.GetAwaiter().GetResult()
-    return [pscustomobject]@{
-        Path = $LiteralPath
-        ExitCode = $process.ExitCode
-        Stdout = $stdout.Trim()
-        Stderr = $stderr.Trim()
-    }
-}
+    [string]::Equals([string] $legacyV100[0].unmanagedAdapterSha256, '318EEC7CE229B13BF02C669C6F80F09AA30313F969384AA5BFC4CA61B428F26B', [StringComparison]::OrdinalIgnoreCase)
+$managementFiles = @($scripts | Where-Object {
+    $_.Name -eq 'safety.ps1' -or $_.FullName.StartsWith((Join-Path $packageRoot 'scripts\'), [StringComparison]::OrdinalIgnoreCase)
+})
+$managementText = @($managementFiles | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
+$uninstallerHasNoPermanentDelete = $managementText -notmatch '(?i)\bRemove-Item\b|\b(?:File|Directory)\]::Delete\b'
+$managementCoverage = @($managementFiles | Where-Object {
+    $manifestFileNames -cnotcontains ([IO.Path]::GetRelativePath($packageRoot, $_.FullName).Replace('\','/'))
+})
+$manifestFileCoverage = $manifestFileCoverage -and $managementCoverage.Count -eq 0
 
 function Invoke-WindowsPowerShell51ParserTest {
     param([Parameter(Mandatory)][string[]] $ScriptPaths)
@@ -212,39 +198,36 @@ if (`$parserErrors.Count -gt 0) {
     $startInfo = [Diagnostics.ProcessStartInfo]::new()
     $startInfo.FileName = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $startInfo.Environment['PSModulePath'] = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\Modules'
-    $startInfo.UseShellExecute = $false
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
     [void] $startInfo.ArgumentList.Add('-NoProfile')
     [void] $startInfo.ArgumentList.Add('-NonInteractive')
     [void] $startInfo.ArgumentList.Add('-OutputFormat')
     [void] $startInfo.ArgumentList.Add('Text')
     [void] $startInfo.ArgumentList.Add('-EncodedCommand')
     [void] $startInfo.ArgumentList.Add($encodedCommand)
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $startInfo
-    [void] $process.Start()
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-    $process.WaitForExit()
-    return [pscustomobject]@{
-        Path = 'WindowsPowerShell51Parser'
-        ExitCode = $process.ExitCode
-        Stdout = $stdoutTask.GetAwaiter().GetResult().Trim()
-        Stderr = $stderrTask.GetAwaiter().GetResult().Trim()
-    }
+    return Invoke-TestProcess $startInfo 'WindowsPowerShell51Parser'
 }
 
-$behaviorTestDefinitions = @(
-    [pscustomobject]@{ Path = Join-Path $PSScriptRoot 'Test-ConfirmationCard.ps1'; ProcessPath = (Get-Process -Id $PID).Path },
-    [pscustomobject]@{ Path = Join-Path $PSScriptRoot 'Test-HelperEvidence.ps1'; ProcessPath = (Get-Process -Id $PID).Path },
-    [pscustomobject]@{ Path = Join-Path $PSScriptRoot 'Test-Installer.ps1'; ProcessPath = (Get-Process -Id $PID).Path },
-    [pscustomobject]@{ Path = Join-Path $PSScriptRoot 'Test-Uninstaller.ps1'; ProcessPath = (Get-Process -Id $PID).Path },
-    [pscustomobject]@{ Path = Join-Path $PSScriptRoot 'Test-Verifier.ps1'; ProcessPath = (Get-Process -Id $PID).Path },
-    [pscustomobject]@{ Path = Join-Path $PSScriptRoot 'Test-ManifestContract.ps1'; ProcessPath = (Get-Process -Id $PID).Path },
-    [pscustomobject]@{ Path = Join-Path $PSScriptRoot 'Test-Antigravity.ps1'; ProcessPath = (Get-Process -Id $PID).Path }
-)
-$behaviorTestResults = @($behaviorTestDefinitions | ForEach-Object { Invoke-IsolatedTest -LiteralPath $_.Path -ProcessPath $_.ProcessPath })
+# Each suite must produce its own evidence. A larger suite cannot hide another
+# suite disappearing. Keep earlier counts as minimum coverage.
+$suites = [ordered]@{
+    'ConfirmationCard' = 0
+    'Location' = 16
+    'HelperEvidence' = 9
+    'Installer' = 22
+    'Uninstaller' = 8
+    'Verifier' = 6
+    'ManifestContract' = 10
+    'Antigravity' = 8
+    'Qoder' = 13
+    'Preflight' = 25
+    'Workflow' = 17
+    'Transaction' = 5
+}
+$testArguments = @()
+if ($FixtureParent) { $testArguments = @('-FixtureParent', [IO.Path]::GetFullPath($FixtureParent)) }
+$behaviorTestResults = @(foreach ($suite in $suites.Keys) {
+    Invoke-PowerShellFile (Join-Path $PSScriptRoot "Test-$suite.ps1") $testArguments
+})
 $behaviorTestResults += Invoke-WindowsPowerShell51ParserTest -ScriptPaths @($scripts | ForEach-Object { $_.FullName })
 $behaviorTestFailures = @($behaviorTestResults | Where-Object { $_.ExitCode -ne 0 -or -not [string]::IsNullOrEmpty($_.Stderr) })
 $behaviorTestEvidence = @()
@@ -255,15 +238,17 @@ foreach ($testResult in $behaviorTestResults) {
         if ($null -eq $evidence.PSObject.Properties['Passed'] -or -not [bool] $evidence.Passed) {
             throw 'Test evidence does not report Passed=true.'
         }
+        $suiteName = [IO.Path]::GetFileNameWithoutExtension($testResult.Path) -replace '^Test-',''
+        if ($suites.Contains($suiteName) -and $suites[$suiteName] -gt 0 -and
+            ($null -eq $evidence.PSObject.Properties['Cases'] -or $evidence.Cases -lt $suites[$suiteName])) {
+            throw "Missing cases in $suiteName"
+        }
         $behaviorTestEvidence += $evidence
     } catch {
         $behaviorTestFailures += [pscustomobject]@{ Path = $testResult.Path; EvidenceError = $_.Exception.Message }
     }
 }
 $behaviorCaseCount = [int] (@($behaviorTestEvidence | Where-Object { $null -ne $_.PSObject.Properties['Cases'] } | Measure-Object -Property Cases -Sum).Sum)
-if ($behaviorCaseCount -ne 56) {
-    $behaviorTestFailures += [pscustomobject]@{ Path = 'BehaviorCaseCount'; Expected = 56; Actual = $behaviorCaseCount }
-}
 
 $checks = @(
     [pscustomobject]@{ Check = 'ScriptParser'; Passed = $parserErrors.Count -eq 0; Detail = $parserErrors },
@@ -274,7 +259,7 @@ $checks = @(
     [pscustomobject]@{ Check = 'ManifestFileHashes'; Passed = $manifestFileHashFailures.Count -eq 0; Detail = $manifestFileHashFailures },
     [pscustomobject]@{ Check = 'PolicyHelperBinding'; Passed = $policyHelperBinding; Detail = $manifest.helper.sha256 },
     [pscustomobject]@{ Check = 'LegacyV100MigrationContract'; Passed = $legacyMigrationContract; Detail = $legacyV100 },
-    [pscustomobject]@{ Check = 'UninstallerNoPermanentDelete'; Passed = $uninstallerHasNoPermanentDelete; Detail = (Join-Path $packageRoot 'scripts\Uninstall-FileDeletionSafetyRules.ps1') },
+    [pscustomobject]@{ Check = 'UninstallerNoPermanentDelete'; Passed = $uninstallerHasNoPermanentDelete; Detail = @($managementFiles | ForEach-Object { $_.Name }) },
     [pscustomobject]@{ Check = 'PolicyErrorMapping'; Passed = $missingErrors.Count -eq 0; Detail = $missingErrors },
     [pscustomobject]@{ Check = 'AdapterTemplates'; Passed = $adapterFailures.Count -eq 0; Detail = $adapterFailures },
     [pscustomobject]@{ Check = 'NoPrivateUserProfilePath'; Passed = $privatePathHits.Count -eq 0; Detail = @($privatePathHits | ForEach-Object { [pscustomobject]@{ Path = $_.Path; LineNumber = $_.LineNumber; Match = $_.Matches.Value } }) },

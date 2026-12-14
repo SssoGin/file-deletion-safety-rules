@@ -1,65 +1,9 @@
 [CmdletBinding()]
-param()
+param([string] $FixtureParent)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-function Assert-True {
-    param(
-        [Parameter(Mandatory)][bool] $Condition,
-        [Parameter(Mandatory)][string] $Message
-    )
-
-    if (-not $Condition) {
-        throw $Message
-    }
-}
-
-function Invoke-PowerShellFile {
-    param(
-        [Parameter(Mandatory)][string] $LiteralPath,
-        [Parameter(Mandatory)][AllowEmptyCollection()][string[]] $Arguments
-    )
-
-    $startInfo = [Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = (Get-Process -Id $PID).Path
-    $startInfo.UseShellExecute = $false
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-    [void] $startInfo.ArgumentList.Add('-NoProfile')
-    [void] $startInfo.ArgumentList.Add('-File')
-    [void] $startInfo.ArgumentList.Add($LiteralPath)
-    foreach ($argument in $Arguments) {
-        [void] $startInfo.ArgumentList.Add($argument)
-    }
-
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $startInfo
-    [void] $process.Start()
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-    $process.WaitForExit()
-    return [pscustomobject]@{
-        ExitCode = $process.ExitCode
-        Stdout = $stdoutTask.GetAwaiter().GetResult().Trim()
-        Stderr = $stderrTask.GetAwaiter().GetResult().Trim()
-    }
-}
-
-function Convert-ResultJson {
-    param([Parameter(Mandatory)][psobject] $ProcessResult)
-
-    Assert-True -Condition (-not [string]::IsNullOrWhiteSpace($ProcessResult.Stdout)) -Message "Installer emitted no JSON. stderr: $($ProcessResult.Stderr)"
-    return $ProcessResult.Stdout | ConvertFrom-Json -Depth 20
-}
-
-function New-TestProfile {
-    param([Parameter(Mandatory)][string] $TestRoot)
-
-    $profileRoot = Join-Path $TestRoot ([guid]::NewGuid().ToString('N'))
-    [IO.Directory]::CreateDirectory($profileRoot) | Out-Null
-    return $profileRoot
-}
+. (Join-Path $PSScriptRoot 'TestSupport.ps1')
 
 function New-InstalledProfile {
     param(
@@ -80,9 +24,21 @@ function New-InstalledProfile {
 $packageRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $packageVersion = [string] (Get-Content -Raw -LiteralPath (Join-Path $packageRoot 'manifest.json') -Encoding utf8 | ConvertFrom-Json).version
 $installerPath = Join-Path $packageRoot 'scripts\Install-FileDeletionSafetyRules.ps1'
-$testRoot = Join-Path $packageRoot '.test-profile\installer'
-[IO.Directory]::CreateDirectory($testRoot) | Out-Null
-. $installerPath
+$testRoot = New-TestRoot 'installer' $FixtureParent
+# Only the synthetic v1.0.0 fixture below needs internals. Never pass
+# its substitute historical digests to an executable entry point.
+$libraries = @('Files','Package','Profile','Receipt','Plan','Transaction','Commands','Console') | ForEach-Object { "scripts/lib/$_.ps1" }
+foreach ($relative in $libraries) { . (Join-Path $packageRoot $relative) }
+$verifiedPackage = Read-SafetyPackage $packageRoot $libraries (Get-FileHash -LiteralPath (Join-Path $packageRoot 'manifest.json')).Hash
+
+function New-LegacyFixturePlan {
+    param([string] $ProfileRoot, $Manifest)
+    $fixture = $verifiedPackage.PSObject.Copy()
+    $fixture.Manifest = $Manifest
+    $snapshot = Read-ProfileSnapshot $ProfileRoot $fixture
+    $ownership = Get-ProfileOwnership $snapshot $Manifest
+    return New-SafetyPlan 'Install' $fixture $snapshot $ownership @('Codex')
+}
 
 $successProfile = New-TestProfile -TestRoot $testRoot
 $successPreviewResult = Invoke-PowerShellFile -LiteralPath $installerPath -Arguments @('-Mode', 'Preview', '-Tool', 'Codex', '-UserProfileRoot', $successProfile)
@@ -142,7 +98,7 @@ $legacyAdapter = (Get-Content -Raw -LiteralPath (Join-Path $packageRoot 'adapter
 $legacyManifest = (Get-Content -Raw -LiteralPath (Join-Path $packageRoot 'manifest.json') -Encoding utf8 | ConvertFrom-Json -Depth 30)
 $legacyManifest.legacyReceiptlessInstallations[0].policySha256 = (Get-FileHash -LiteralPath $legacyPolicyTarget -Algorithm SHA256).Hash
 $legacyManifest.legacyReceiptlessInstallations[0].helperSha256 = (Get-FileHash -LiteralPath $legacyHelperTarget -Algorithm SHA256).Hash
-$legacyPlan = New-InstallPlan -ProfileRoot $legacyProfile -SelectedTools @('Codex') -PackageRoot $packageRoot -Manifest $legacyManifest
+$legacyPlan = New-LegacyFixturePlan -ProfileRoot $legacyProfile -Manifest $legacyManifest
 Assert-True -Condition (@($legacyPlan.Plan.Operations | Where-Object { $_.Kind -eq 'Receipt' -and $_.Action -eq 'Create' }).Count -eq 1) -Message 'A proven receiptless legacy installation did not produce a receipt-creation plan.'
 
 $legacyUnmanagedProfile = New-TestProfile -TestRoot $testRoot
@@ -167,10 +123,10 @@ $legacyUnmanagedTemplate = @'
 '@
 $legacyUnmanagedText = "# Existing profile`n`n" + $legacyUnmanagedTemplate.Replace('{{POLICY_PATH}}', $legacyUnmanagedPolicyTarget) + "`n`n# Preserved section`n"
 [IO.File]::WriteAllText($legacyUnmanagedConfig, $legacyUnmanagedText, [Text.UTF8Encoding]::new($false))
-$legacyUnmanagedPlan = New-InstallPlan -ProfileRoot $legacyUnmanagedProfile -SelectedTools @('Codex') -PackageRoot $packageRoot -Manifest $legacyManifest
+$legacyUnmanagedPlan = New-LegacyFixturePlan -ProfileRoot $legacyUnmanagedProfile -Manifest $legacyManifest
 $legacyUnmanagedAdapterOperation = @($legacyUnmanagedPlan.Plan.Operations | Where-Object { $_.Kind -eq 'Adapter' -and $_.Tool -eq 'Codex' })
 Assert-True -Condition ($legacyUnmanagedAdapterOperation.Count -eq 1 -and $legacyUnmanagedAdapterOperation[0].Action -eq 'Update') -Message 'An exact supported legacy unmanaged adapter did not produce an update plan.'
-$legacyUnmanagedWrite = @($legacyUnmanagedPlan.Writes | Where-Object { [string]::Equals([string] $_.Path, $legacyUnmanagedConfig, [StringComparison]::OrdinalIgnoreCase) })
+$legacyUnmanagedWrite = @($legacyUnmanagedPlan.Changes | Where-Object { [string]::Equals([string] $_.Operation.Path, $legacyUnmanagedConfig, [StringComparison]::OrdinalIgnoreCase) })
 Assert-True -Condition ($legacyUnmanagedWrite.Count -eq 1) -Message 'The legacy unmanaged adapter update was not bound to a config write.'
 $legacyUnmanagedDesiredText = [Text.UTF8Encoding]::new($false, $true).GetString($legacyUnmanagedWrite[0].Bytes)
 Assert-True -Condition (-not $legacyUnmanagedDesiredText.Contains('## 0.1 文件安全删除规则会话开关') -and $legacyUnmanagedDesiredText.Contains('<!-- FILE-DELETION-SAFETY-RULES:BEGIN -->')) -Message 'The legacy unmanaged adapter was not replaced by one managed block.'
@@ -178,7 +134,7 @@ Assert-True -Condition (-not $legacyUnmanagedDesiredText.Contains('## 0.1 文件
 [IO.File]::AppendAllText($legacyHelperTarget, "`nunknown legacy content`n", [Text.UTF8Encoding]::new($false))
 $unknownLegacyRejected = $false
 try {
-    [void] (New-InstallPlan -ProfileRoot $legacyProfile -SelectedTools @('Codex') -PackageRoot $packageRoot -Manifest $legacyManifest)
+    [void] (New-LegacyFixturePlan -ProfileRoot $legacyProfile -Manifest $legacyManifest)
 } catch {
     $unknownLegacyRejected = $_.Exception.Message -like '*exact supported legacy installation*'
 }

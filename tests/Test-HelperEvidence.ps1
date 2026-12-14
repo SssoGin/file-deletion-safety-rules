@@ -1,19 +1,9 @@
 [CmdletBinding()]
-param()
+param([string] $FixtureParent)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-function Assert-True {
-    param(
-        [Parameter(Mandatory)][bool] $Condition,
-        [Parameter(Mandatory)][string] $Message
-    )
-
-    if (-not $Condition) {
-        throw $Message
-    }
-}
+. (Join-Path $PSScriptRoot 'TestSupport.ps1')
 
 function Write-RecycleMetadataV2 {
     param(
@@ -45,8 +35,7 @@ Assert-True -Condition $helperText.Contains('ExpectedMetadataFingerprint is requ
 
 . $helperPath -LiteralPath 'C:\definition-only-fixture' -ExpectedType File -ExpectedFileCount 1 -ExpectedDirectoryCount 0 -ExpectedBytes 0
 
-$fixtureRoot = Join-Path $packageRoot ('.test-profile\helper-evidence\' + [guid]::NewGuid().ToString('N'))
-[IO.Directory]::CreateDirectory($fixtureRoot) | Out-Null
+$fixtureRoot = New-TestProfile (New-TestRoot 'helper-evidence' $FixtureParent)
 $deletedAtUtc = [DateTime]::UtcNow
 $operationStartedAtUtc = $deletedAtUtc.AddSeconds(-1)
 

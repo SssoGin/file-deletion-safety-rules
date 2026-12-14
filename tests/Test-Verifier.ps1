@@ -1,52 +1,9 @@
 [CmdletBinding()]
-param()
+param([string] $FixtureParent)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-function Assert-True {
-    param(
-        [Parameter(Mandatory)][bool] $Condition,
-        [Parameter(Mandatory)][string] $Message
-    )
-
-    if (-not $Condition) { throw $Message }
-}
-
-function Invoke-PowerShellFile {
-    param(
-        [Parameter(Mandatory)][string] $LiteralPath,
-        [Parameter(Mandatory)][AllowEmptyCollection()][string[]] $Arguments
-    )
-
-    $startInfo = [Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = (Get-Process -Id $PID).Path
-    $startInfo.UseShellExecute = $false
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-    [void] $startInfo.ArgumentList.Add('-NoProfile')
-    [void] $startInfo.ArgumentList.Add('-File')
-    [void] $startInfo.ArgumentList.Add($LiteralPath)
-    foreach ($argument in $Arguments) { [void] $startInfo.ArgumentList.Add($argument) }
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $startInfo
-    [void] $process.Start()
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-    $process.WaitForExit()
-    return [pscustomobject]@{
-        ExitCode = $process.ExitCode
-        Stdout = $stdoutTask.GetAwaiter().GetResult().Trim()
-        Stderr = $stderrTask.GetAwaiter().GetResult().Trim()
-    }
-}
-
-function Convert-ResultJson {
-    param([Parameter(Mandatory)][psobject] $ProcessResult)
-
-    Assert-True -Condition (-not [string]::IsNullOrWhiteSpace($ProcessResult.Stdout)) -Message "Script emitted no JSON. stderr: $($ProcessResult.Stderr)"
-    return $ProcessResult.Stdout | ConvertFrom-Json -Depth 20
-}
+. (Join-Path $PSScriptRoot 'TestSupport.ps1')
 
 function New-InstalledProfile {
     param(
@@ -68,8 +25,7 @@ $packageRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $packageVersion = [string] (Get-Content -Raw -LiteralPath (Join-Path $packageRoot 'manifest.json') -Encoding utf8 | ConvertFrom-Json).version
 $installerPath = Join-Path $packageRoot 'scripts\Install-FileDeletionSafetyRules.ps1'
 $verifierPath = Join-Path $packageRoot 'scripts\Verify-FileDeletionSafetyRules.ps1'
-$testRoot = Join-Path $packageRoot '.test-profile\verifier'
-[IO.Directory]::CreateDirectory($testRoot) | Out-Null
+$testRoot = New-TestRoot 'verifier' $FixtureParent
 
 $validProfile = New-InstalledProfile -TestRoot $testRoot -InstallerPath $installerPath
 $validResult = Invoke-PowerShellFile -LiteralPath $verifierPath -Arguments @('-Tool', 'All', '-UserProfileRoot', $validProfile)

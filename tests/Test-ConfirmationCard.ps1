@@ -1,19 +1,9 @@
 [CmdletBinding()]
-param()
+param([string] $FixtureParent)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-function Assert-True {
-    param(
-        [Parameter(Mandatory)][bool] $Condition,
-        [Parameter(Mandatory)][string] $Message
-    )
-
-    if (-not $Condition) {
-        throw $Message
-    }
-}
+. (Join-Path $PSScriptRoot 'TestSupport.ps1')
 
 function Read-StrictUtf8Text {
     param([Parameter(Mandatory)][string] $LiteralPath)
@@ -91,7 +81,10 @@ Assert-Matches -Text $cardSection -Pattern '三种模式.*小范围、中范围�
 Assert-True -Condition (-not $cardSection.Contains('必须以 `### 清理确认` 开始')) -Message 'RED: policy hard-codes an unapproved Markdown heading level.'
 Assert-Matches -Text $cardSection -Pattern '不得.*冒号列表' -Message 'RED: policy still permits the non-card colon-list rendering.'
 Assert-Matches -Text $cardSection -Pattern '确认指令.*表格之后.*不属于.*卡片' -Message 'RED: confirmation prompt placement can still mutate the fixed card.'
-Assert-Matches -Text $cardSection -Pattern '顶层目标.*绝对路径.*后代.*汇总' -Message 'RED: top-level path display and descendant aggregation are not defined.'
+Assert-Matches -Text $cardSection -Pattern '完整目录本身.*绝对路径.*后代.*汇总' -Message 'RED: top-level path display and descendant aggregation are not defined.'
+Assert-Matches -Text $cardSection -Pattern '共同目录合并.*前缀只写一次.*保留父目录.*相对名称.*完全相同的目标集合' -Message 'Sibling paths are not grouped without expanding scope.'
+Assert-Matches -Text $cardSection -Pattern '每个顶层目标.*内部快照.*绝对路径.*通配符.*模式 C.*逐项无损还原' -Message 'Compact display must not broaden execution or permanent deletion.'
+Assert-Matches -Text $policyText -Pattern '当前用户 Temp.*-AllowUserTemp.*目录本身.*不放行.*保留 Temp 根.*UserTempScope=true' -Message 'User Temp permission or retention boundaries are incomplete.'
 Assert-Matches -Text $cardSection -Pattern '可以按需.*机器可读快照' -Message 'RED: optional recoverable snapshots are not supported.'
 Assert-Matches -Text $cardSection -Pattern '不透明.*快照 ID' -Message 'RED: opaque snapshot IDs can still replace useful confirmation content.'
 Assert-Matches -Text $cardSection -Pattern '上下文.*快照.*无法.*重新.*确认' -Message 'RED: snapshot loss after context change does not force a new confirmation.'

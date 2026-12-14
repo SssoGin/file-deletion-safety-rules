@@ -1,3 +1,27 @@
+# v1.3.0 — Qoder International and shared installer / Qoder 国际版与安装流程重构
+
+## English
+
+- Add `-Tool Qoder` for the international edition at `~/.qoder/AGENTS.md`. `-Tool All` now includes six clients. Keep Qoder CN, unrelated rules and settings untouched.
+- Start with `.\safety.ps1` for read-only profile status. Install and Uninstall require an explicit client selection and show a hash-bound preview. The original JSON entry points remain available.
+- Share package verification, profile snapshots, receipt validation, planning and transactions. Fix reversed client order, mixed-case input, empty files and preservation of surrounding personal rules. Reject nested blocks, stale plans and changes that would exceed the Antigravity file limit.
+- Group sibling paths in the ten-row confirmation card. The optional formatter supports exact numbered ranges and verified sibling exclusions. A parent directory is never selected by grouping.
+- Add session-only and inspection modes to the helper. Allow a reviewed current-user Temp child with explicit `-AllowUserTemp`, preserving root, link, capacity, fingerprint and recovery checks. A fresh compatibility check is required after upgrading.
+- Keep the package separate from personal rule synchronization.
+
+## 简体中文
+
+- 新增 Qoder 国际版，`-Tool Qoder` 管理 `~/.qoder/AGENTS.md` 中的安全区块。`-Tool All` 现在包含六端。保留 Qoder CN、其他规则和设置。
+- 运行 `.\safety.ps1` 只读查看六端状态。安装和卸载明确选择工具，先预览，确认后执行相同哈希的计划。原有 JSON 入口继续可用。
+- 安装、卸载和验证共用一套包检查、文件快照、所有权、计划及事务逻辑。修复逆序加装、工具名大小写、空文件和相邻个人规则保留问题。拦截区块嵌套、计划漂移和 Antigravity 文件超限。
+- 十行确认卡合并同一目录的文件路径，可选脚本支持连续编号及已核对的保留项。父目录只作定位时始终保留。
+- helper 新增仅检查会话和只读统计。`-AllowUserTemp` 仅适用于已核对的当前用户 Temp 子项。保留目录根、链接、容量、指纹与恢复证据检查，升级后应重新做同卷兼容性验证。
+- 独立维护个人规则与安全规则。
+
+Helper SHA-256 / 回收站脚本哈希 `ECA964A786F4E29239E74DC36675A7BC35BEBEBF684E9F285C5031EA724CAE02`
+
+---
+
 # v1.2.1 — Antigravity Support
 
 ## English
@@ -142,7 +166,7 @@ The helper SHA-256 for this release is:
 
 # v1.0.0 — Initial Release
 
-[English](#english) | [简体中文](#简体中文)
+[English](#english-5) | [简体中文](#简体中文-5)
 
 ## English
 

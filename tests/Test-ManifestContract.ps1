@@ -1,56 +1,12 @@
 [CmdletBinding()]
-param()
+param([string] $FixtureParent)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-function Assert-True {
-    param(
-        [Parameter(Mandatory)][bool] $Condition,
-        [Parameter(Mandatory)][string] $Message
-    )
-
-    if (-not $Condition) { throw $Message }
-}
-
-function Invoke-PowerShellFile {
-    param(
-        [Parameter(Mandatory)][string] $LiteralPath,
-        [Parameter(Mandatory)][AllowEmptyCollection()][string[]] $Arguments
-    )
-
-    $startInfo = [Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = (Get-Process -Id $PID).Path
-    $startInfo.UseShellExecute = $false
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-    [void] $startInfo.ArgumentList.Add('-NoProfile')
-    [void] $startInfo.ArgumentList.Add('-File')
-    [void] $startInfo.ArgumentList.Add($LiteralPath)
-    foreach ($argument in $Arguments) { [void] $startInfo.ArgumentList.Add($argument) }
-
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $startInfo
-    [void] $process.Start()
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-    $process.WaitForExit()
-    return [pscustomobject]@{
-        ExitCode = $process.ExitCode
-        Stdout = $stdoutTask.GetAwaiter().GetResult().Trim()
-        Stderr = $stderrTask.GetAwaiter().GetResult().Trim()
-    }
-}
-
-function Convert-ResultJson {
-    param([Parameter(Mandatory)][psobject] $ProcessResult)
-
-    Assert-True -Condition (-not [string]::IsNullOrWhiteSpace($ProcessResult.Stdout)) -Message "Script emitted no JSON. stderr: $($ProcessResult.Stderr)"
-    return $ProcessResult.Stdout | ConvertFrom-Json -Depth 20
-}
+. (Join-Path $PSScriptRoot 'TestSupport.ps1')
 
 $packageRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$testRoot = Join-Path $packageRoot '.test-profile\manifest-contract'
+$testRoot = New-TestRoot 'manifest-contract' $FixtureParent
 $fixtureRoot = Join-Path $testRoot ([guid]::NewGuid().ToString('N'))
 $profileRoot = Join-Path $testRoot ([guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($fixtureRoot) | Out-Null
@@ -92,9 +48,41 @@ $verifierResult = Invoke-PowerShellFile -LiteralPath $verifierPath -Arguments @(
 $verifier = Convert-ResultJson -ProcessResult $verifierResult
 Assert-True -Condition ($verifierResult.ExitCode -ne 0 -and -not $verifier.Passed) -Message 'RED: verifier accepted a manifest with a missing runtime-file entry.'
 
+$entry = Join-Path $fixtureRoot 'safety.ps1'
+$copy = Join-Path $fixtureRoot 'manifest.json'
+$original = [IO.File]::ReadAllText($manifestPath)
+function Assert-RejectedPackage {
+    param([string] $ExpectedReason)
+    $result = & $entry Install -Tool Codex -UserProfileRoot $profileRoot -Json | ConvertFrom-Json
+    Assert-True ($LASTEXITCODE -eq 1 -and $result.Status -eq 'FAILED' -and
+        $result.Message -like $ExpectedReason) "Expected rejection '$ExpectedReason'. Got $($result | ConvertTo-Json -Depth 4)"
+}
+
+[IO.File]::WriteAllText($copy, $original.Replace('"schemaVersion": 2,','"schemaVersion": 2, "schemaVersion": 2,'))
+Assert-RejectedPackage '*Duplicate JSON property*'
+[IO.File]::WriteAllText($copy, $original.Replace('.codex/AGENTS.md','../other/AGENTS.md'))
+Assert-RejectedPackage '*paths are invalid*'
+[IO.File]::WriteAllText($copy, $original.Replace('.qoder/AGENTS.md','.qoder-cn/AGENTS.md'))
+Assert-RejectedPackage '*paths are invalid*Qoder*'
+$custom = $original | ConvertFrom-Json
+$custom.legacyReceiptlessInstallations += @($custom.legacyReceiptlessInstallations[0])
+[IO.File]::WriteAllText($copy, ($custom | ConvertTo-Json -Depth 20))
+Assert-RejectedPackage '*exactly one legacy*'
+
+[IO.File]::WriteAllText($copy, $original)
+$probe = & $entry Install -Tool Codex -UserProfileRoot $profileRoot -Json | ConvertFrom-Json
+Assert-True ($LASTEXITCODE -eq 0 -and $probe.Status -eq 'PREVIEW') 'A manifest-only runtime distribution cannot run.'
+[IO.File]::WriteAllText($copy, $original + "`n")
+$mismatch = & $entry Install -Tool Codex -Apply $probe.PlanSha256 -UserProfileRoot $profileRoot -Json | ConvertFrom-Json
+Assert-True ($LASTEXITCODE -eq 2 -and $mismatch.Status -eq 'PLAN_MISMATCH') 'Manifest drift was not bound to Preview.'
+
+$library = Join-Path $fixtureRoot 'scripts\lib\Transaction.ps1'
+[IO.File]::AppendAllText($library, "`nthrow 'An unchecked library was loaded.'`n")
+Assert-RejectedPackage '*hash mismatch*Transaction.ps1*'
+
 [pscustomobject]@{
     Passed = $true
     Test = 'ManifestContract'
     TestRoot = $testRoot
-    Cases = 3
+    Cases = 10
 } | ConvertTo-Json -Compress

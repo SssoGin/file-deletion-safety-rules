@@ -1,51 +1,9 @@
 [CmdletBinding()]
-param()
+param([string] $FixtureParent)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-function Assert-True {
-    param([bool] $Condition, [string] $Message)
-    if (-not $Condition) { throw $Message }
-}
-
-function Invoke-PackageScript {
-    param([string] $Name, [string[]] $Arguments, [switch] $AllowFailure)
-    $startInfo = [Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = (Get-Process -Id $PID).Path
-    $startInfo.UseShellExecute = $false
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-    $startInfo.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
-    $startInfo.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
-    foreach ($argument in @('-NoProfile', '-File', (Join-Path $packageRoot ('scripts\' + $Name))) + $Arguments) {
-        [void] $startInfo.ArgumentList.Add($argument)
-    }
-    $process = [Diagnostics.Process]::new()
-    $process.StartInfo = $startInfo
-    [void] $process.Start()
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-    $process.WaitForExit()
-    $stdout = $stdoutTask.GetAwaiter().GetResult()
-    $stderr = $stderrTask.GetAwaiter().GetResult()
-    Assert-True -Condition (-not [string]::IsNullOrWhiteSpace($stdout)) -Message "$Name emitted no JSON: $stderr"
-    $result = [pscustomobject]@{ ExitCode = $process.ExitCode; Data = ($stdout | ConvertFrom-Json -Depth 30) }
-    if (-not $AllowFailure) {
-        Assert-True -Condition ($process.ExitCode -eq 0 -and [string]::IsNullOrEmpty($stderr)) -Message "$Name failed: $stdout $stderr"
-    }
-    return $result
-}
-
-function Invoke-BoundTransaction {
-    param([string] $Name, [string] $Profile, [string] $Tool, [switch] $RemoveShared)
-    $baseArguments = @('-Tool', $Tool, '-UserProfileRoot', $Profile)
-    if ($RemoveShared) { $baseArguments += '-RemoveSharedFiles' }
-    $preview = Invoke-PackageScript -Name $Name -Arguments (@('-Mode', 'Preview') + $baseArguments)
-    $applied = Invoke-PackageScript -Name $Name -Arguments (@('-Mode', 'Apply') + $baseArguments + @('-ExpectedPlanSha256', [string] $preview.Data.PlanSha256))
-    Assert-True -Condition ($applied.Data.Status -eq 'APPLIED') -Message "$Name did not apply its bound plan."
-    return $applied.Data
-}
+. (Join-Path $PSScriptRoot 'TestSupport.ps1')
 
 function New-FixtureProfile {
     $profile = Join-Path $testRoot ('profile with spaces-' + [guid]::NewGuid().ToString('N'))
@@ -60,8 +18,7 @@ function Read-Receipt {
 
 $packageRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $packageRoot 'manifest.json') -Encoding utf8 | ConvertFrom-Json
-$testRoot = Join-Path $packageRoot '.test-profile\antigravity'
-[IO.Directory]::CreateDirectory($testRoot) | Out-Null
+$testRoot = New-TestRoot 'antigravity' $FixtureParent
 $cases = [Collections.Generic.List[string]]::new()
 $installer = 'Install-FileDeletionSafetyRules.ps1'
 $uninstaller = 'Uninstall-FileDeletionSafetyRules.ps1'
@@ -93,7 +50,9 @@ $foreignConfig = Join-Path $upgradeProfile '.gemini\config\AGENTS.md'
 [IO.Directory]::CreateDirectory((Split-Path -Parent $foreignConfig)) | Out-Null
 [IO.File]::WriteAllText($foreignConfig, "# Unrelated synthetic global rules`nPreserve this file.`n", [Text.UTF8Encoding]::new($false))
 $foreignHash = (Get-FileHash -LiteralPath $foreignConfig).Hash
-$allInstall = Invoke-BoundTransaction -Name $installer -Profile $upgradeProfile -Tool All
+# Recreate the historical 4-to-5 transition without adding newer clients.
+$fiveClients = 'Codex,Claude,OpenCode,DeepSeekHarness,Antigravity'
+$allInstall = Invoke-BoundTransaction -Name $installer -Profile $upgradeProfile -Tool $fiveClients
 $removeForOldFixture = Invoke-BoundTransaction -Name $uninstaller -Profile $upgradeProfile -Tool Antigravity
 $oldReceipt = Read-Receipt -Profile $upgradeProfile
 Assert-True -Condition (@($oldReceipt.InstalledTools).Count -eq 4) -Message 'The upgrade fixture is not a four-tool installation.'
@@ -103,9 +62,9 @@ $upgradeReceiptPath = Join-Path $upgradeProfile '.agents\file-deletion-safety-ru
 $oldToolHashes = @('Codex', 'Claude', 'OpenCode', 'DeepSeekHarness') | ForEach-Object {
     Get-FileHash -LiteralPath (Join-Path $upgradeProfile $manifest.tools.$_.config)
 }
-$upgraded = Invoke-BoundTransaction -Name $installer -Profile $upgradeProfile -Tool All
+$upgraded = Invoke-BoundTransaction -Name $installer -Profile $upgradeProfile -Tool $fiveClients
 $upgradedReceipt = Read-Receipt -Profile $upgradeProfile
-$allVerification = Invoke-PackageScript -Name $verifier -Arguments @('-Tool', 'All', '-UserProfileRoot', $upgradeProfile)
+$allVerification = Invoke-PackageScript -Name $verifier -Arguments @('-Tool', $fiveClients, '-UserProfileRoot', $upgradeProfile)
 Assert-True -Condition (@($upgradedReceipt.InstalledTools).Count -eq 5 -and $upgradedReceipt.InstalledTools -ccontains 'Antigravity' -and $upgradedReceipt.PackageVersion -eq $manifest.version -and $allVerification.Data.Passed) -Message 'The 1.2.0 four-tool installation did not upgrade to all five tools.'
 foreach ($oldToolHash in $oldToolHashes) {
     Assert-True -Condition ((Get-FileHash -LiteralPath $oldToolHash.Path).Hash -eq $oldToolHash.Hash) -Message 'Adding Antigravity changed an existing tool.'
@@ -129,13 +88,13 @@ $cases.Add('SharedFilesRemainProtectedWhileOtherToolsAreInstalled')
 $partialUninstall = Invoke-BoundTransaction -Name $uninstaller -Profile $upgradeProfile -Tool Antigravity
 $remainingReceipt = Read-Receipt -Profile $upgradeProfile
 $remainingVerification = Invoke-PackageScript -Name $verifier -Arguments @('-Tool', 'Codex', '-UserProfileRoot', $upgradeProfile)
-Assert-True -Condition (@($remainingReceipt.InstalledTools).Count -eq 4 -and $remainingReceipt.InstalledTools -cnotcontains 'Antigravity' -and $remainingVerification.Data.Passed -and -not (Get-Content -Raw -LiteralPath $upgradeConfig).Contains('FILE-DELETION-SAFETY-RULES:BEGIN')) -Message 'Antigravity-only uninstall damaged shared ownership or left its block.'
+Assert-True -Condition (@($remainingReceipt.InstalledTools).Count -eq 4 -and $remainingReceipt.InstalledTools -cnotcontains 'Antigravity' -and $remainingVerification.Data.Passed -and [IO.File]::ReadAllText($upgradeConfig).Length -eq 0) -Message 'Antigravity-only uninstall damaged shared ownership or left its block.'
 Assert-True -Condition ((Get-FileHash -LiteralPath $foreignConfig).Hash -eq $foreignHash) -Message 'Partial uninstall changed unrelated global rules.'
 $cases.Add('PartialUninstallLeavesFourToolsAndSharedFilesValid')
 
 $lastUninstall = Invoke-BoundTransaction -Name $uninstaller -Profile $singleProfile -Tool Antigravity -RemoveShared
 $afterSingleText = Get-Content -Raw -LiteralPath $singleConfig -Encoding utf8
-Assert-True -Condition ($afterSingleText.Contains('synthetic-user-rule') -and -not $afterSingleText.Contains('FILE-DELETION-SAFETY-RULES:BEGIN')) -Message 'Uninstall removed existing user rules or retained the managed block.'
+Assert-True -Condition ($afterSingleText -ceq $originalText -and [Convert]::ToHexString([IO.File]::ReadAllBytes($singleConfig)) -eq [Convert]::ToHexString([byte[]] ([Text.UTF8Encoding]::new($true).GetPreamble() + [Text.Encoding]::UTF8.GetBytes($originalText)))) -Message 'Uninstall removed existing user rules or retained the managed block.'
 foreach ($sharedName in @('file-deletion-safety.md', 'Recycle-Bin-Only.ps1', 'file-deletion-safety-rules.install.json')) {
     Assert-True -Condition (-not (Test-Path -LiteralPath (Join-Path $singleProfile ('.agents\' + $sharedName)))) -Message 'Last-tool uninstall retained a selected shared file.'
 }

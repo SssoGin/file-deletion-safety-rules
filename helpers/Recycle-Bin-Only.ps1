@@ -1,29 +1,56 @@
-[CmdletBinding()]
+<#
+.SYNOPSIS
+Check the desktop session, inspect one target, validate a snapshot or recycle it.
+.DESCRIPTION
+-CheckSession reads no target. -InspectOnly reports metadata and capacity.
+-ValidateOnly compares expected counts without moving anything. Only the default
+execution form accepts a complete, reviewed snapshot for a Recycle Bin request.
+-AllowUserTemp is scoped to a specific child of the current user's LocalAppData\Temp.
+It never selects or authorizes any targets.
+#>
+[CmdletBinding(DefaultParameterSetName = 'Snapshot', PositionalBinding = $false)]
 param(
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, ParameterSetName = 'Session')]
+    [switch] $CheckSession,
+
+    [Parameter(Mandatory, ParameterSetName = 'Inspect')]
+    [switch] $InspectOnly,
+
+    [Parameter(Mandatory, Position = 0, ParameterSetName = 'Inspect')]
+    [Parameter(Mandatory, Position = 0, ParameterSetName = 'Snapshot')]
     [ValidateNotNullOrEmpty()]
     [string] $LiteralPath,
 
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, Position = 1, ParameterSetName = 'Snapshot')]
     [ValidateSet('File', 'Directory')]
     [string] $ExpectedType,
 
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, Position = 2, ParameterSetName = 'Snapshot')]
     [long] $ExpectedFileCount,
 
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, Position = 3, ParameterSetName = 'Snapshot')]
     [long] $ExpectedDirectoryCount,
 
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, Position = 4, ParameterSetName = 'Snapshot')]
     [long] $ExpectedBytes,
 
+    [Parameter(Position = 5, ParameterSetName = 'Snapshot')]
     [string] $ExpectedMetadataFingerprint,
 
+    [Parameter(ParameterSetName = 'Inspect')]
+    [Parameter(Position = 6, ParameterSetName = 'Snapshot')]
     [string[]] $ProtectedRoot = @(),
 
+    [Parameter(ParameterSetName = 'Inspect')]
+    [Parameter(ParameterSetName = 'Snapshot')]
+    [switch] $AllowUserTemp,
+
+    [Parameter(ParameterSetName = 'Snapshot')]
     [switch] $ValidateOnly
 )
 
+$operationMode = $PSCmdlet.ParameterSetName
+$validationRequested = $PSBoundParameters.ContainsKey('ValidateOnly')
 $ErrorActionPreference = 'Stop'
 $InformationPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
@@ -77,7 +104,7 @@ function Test-FullyQualifiedLocalPath {
     param([Parameter(Mandatory)][string] $PathValue)
 
     return $PathValue.Length -ge 3 -and
-        [char]::IsLetter($PathValue[0]) -and
+        $PathValue -cmatch '^[A-Za-z]' -and
         $PathValue[1] -eq ':' -and
         ($PathValue[2] -eq '\' -or $PathValue[2] -eq '/')
 }
@@ -97,6 +124,10 @@ function Resolve-CanonicalExistingPath {
     foreach ($segment in $segments) {
         $candidatePath = Join-Path -Path $canonicalPath -ChildPath $segment
         $item = Get-Item -LiteralPath $candidatePath -Force -ErrorAction Stop
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            $code = if ($candidatePath -eq $fullPath) { 'TARGET_REPARSE_POINT' } else { 'ANCESTOR_REPARSE_POINT' }
+            Stop-Safely -ErrorCode $code -Message "A path component is a reparse point: $candidatePath"
+        }
         $canonicalPath = Join-Path -Path $canonicalPath -ChildPath $item.Name
     }
     return Get-ComparablePath $canonicalPath
@@ -162,10 +193,12 @@ function Get-MetadataFingerprint {
 function Get-TargetSnapshot {
     param(
         [Parameter(Mandatory)][System.IO.FileSystemInfo] $TargetItem,
-        [switch] $ThrowOnUnsafe
+        [switch] $ThrowOnUnsafe,
+        [switch] $UserTempScope
     )
 
     if (-not $TargetItem.PSIsContainer) {
+        if ($UserTempScope) { Assert-TempFileAvailable $TargetItem.FullName }
         $records = @('F|.|' + [string] $TargetItem.Length + '|' + [string] $TargetItem.LastWriteTimeUtc.Ticks)
         return [pscustomobject]@{
             Type = 'File'
@@ -193,12 +226,14 @@ function Get-TargetSnapshot {
                 if ($ThrowOnUnsafe) { throw $message }
                 Stop-Safely -ErrorCode 'DESCENDANT_REPARSE_POINT' -Message $message
             }
+            if ($UserTempScope) { Assert-TempItemName $child.Name }
             $relativePath = $child.FullName.Substring($TargetItem.FullName.Length).TrimStart([char[]]@('\', '/'))
             if ($child.PSIsContainer) {
                 $directoryCount++
                 $records.Add('D|' + [string] $relativePath.Length + ':' + $relativePath)
                 $pendingDirectories.Push($child.FullName)
             } elseif ($child -is [System.IO.FileInfo]) {
+                if ($UserTempScope) { Assert-TempFileAvailable $child.FullName }
                 $fileCount++
                 $byteCount += [long] $child.Length
                 $records.Add('F|' + [string] $relativePath.Length + ':' + $relativePath + '|' + [string] $child.Length + '|' + [string] $child.LastWriteTimeUtc.Ticks)
@@ -235,8 +270,14 @@ function Test-TargetSnapshotSame {
 function Get-RecycleEntryNames {
     param([Parameter(Mandatory)][string] $RecyclePath)
 
+    $recycleParent = [IO.Path]::GetDirectoryName($RecyclePath)
+    foreach ($directory in @($recycleParent, $RecyclePath)) {
+        if ([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'The Recycle Bin path traverses a reparse point.'
+        }
+    }
     if (-not (Test-Path -LiteralPath $RecyclePath -PathType Container)) {
-        return @()
+        throw 'The current user Recycle Bin directory is unavailable.'
     }
     return @(
         Get-ChildItem -LiteralPath $RecyclePath -Force -ErrorAction Stop |
@@ -331,18 +372,14 @@ function Find-NewRecycleEvidence {
                 }
 
                 $metadata = Read-RecycleMetadata -MetadataPath $metadataPath
-                $dataSnapshot = Get-TargetSnapshot -TargetItem $dataItem -ThrowOnUnsafe
                 $pathMatches = Test-PathSame $metadata.OriginalPath $NormalizedPath
                 $timeMatches = $metadata.DeletedAtUtc -ge $OperationStartedAtUtc.AddSeconds(-5) -and
                     $metadata.DeletedAtUtc -le [DateTime]::UtcNow.AddSeconds(5)
                 $metadataSizeMatches = $Snapshot.Type -eq 'Directory' -or $metadata.OriginalSize -eq $Snapshot.Bytes
-                $dataMatches =
-                    $dataSnapshot.Type -eq $Snapshot.Type -and
-                    $dataSnapshot.FileCount -eq $Snapshot.FileCount -and
-                    $dataSnapshot.DirectoryCount -eq $Snapshot.DirectoryCount -and
-                    $dataSnapshot.Bytes -eq $Snapshot.Bytes -and
-                    [string]::Equals([string] $dataSnapshot.Fingerprint, [string] $Snapshot.Fingerprint, [StringComparison]::Ordinal)
-                if ($pathMatches -and $timeMatches -and $metadataSizeMatches -and $dataMatches) {
+                if (-not ($pathMatches -and $timeMatches -and $metadataSizeMatches)) { return }
+                # Avoid traversing data belonging to unrelated concurrent recycle operations.
+                $dataSnapshot = Get-TargetSnapshot -TargetItem $dataItem -ThrowOnUnsafe
+                if (Test-TargetSnapshotSame -Expected $Snapshot -Actual $dataSnapshot) {
                     [pscustomobject]@{
                         MetadataName = $metadataName
                         DataName = $dataName
@@ -401,105 +438,10 @@ namespace DeletionSafety
     return [long] [DeletionSafety.NativeRecycleBin]::GetSize($VolumeRoot)
 }
 
-function Invoke-RecycleMain {
-try {
+function Get-VerifiedRecycleSession {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
         Stop-Safely -ErrorCode 'PLATFORM_UNSUPPORTED' -Message 'This helper supports Windows only.'
     }
-    if ([string]::IsNullOrWhiteSpace($LiteralPath)) {
-        Stop-Safely -ErrorCode 'PATH_NOT_ABSOLUTE' -Message 'LiteralPath must be an absolute filesystem path.'
-    }
-    if ($LiteralPath.StartsWith('\\', [StringComparison]::Ordinal)) {
-        Stop-Safely -ErrorCode 'UNC_PATH_UNSUPPORTED' -Message 'UNC and device paths are not supported.'
-    }
-    if (-not (Test-FullyQualifiedLocalPath $LiteralPath)) {
-        Stop-Safely -ErrorCode 'PATH_NOT_ABSOLUTE' -Message 'LiteralPath must be a fully qualified local-drive path.'
-    }
-    if ($LiteralPath.IndexOf('*') -ge 0 -or $LiteralPath.IndexOf('?') -ge 0) {
-        Stop-Safely -ErrorCode 'PATH_WILDCARD_UNSUPPORTED' -Message 'Wildcard characters are not allowed.'
-    }
-    if ($LiteralPath.IndexOf(':', 2) -ge 0) {
-        Stop-Safely -ErrorCode 'ALTERNATE_STREAM_UNSUPPORTED' -Message 'Alternate data stream paths are not supported.'
-    }
-
-    $lexicalPath = Get-ComparablePath $LiteralPath
-    $volumeRoot = [System.IO.Path]::GetPathRoot($lexicalPath)
-    if (Test-PathSame $lexicalPath $volumeRoot) {
-        Stop-Safely -ErrorCode 'TARGET_IS_VOLUME_ROOT' -Message 'A volume root cannot be recycled by this helper.'
-    }
-    if (-not (Test-Path -LiteralPath $lexicalPath)) {
-        Stop-Safely -ErrorCode 'TARGET_NOT_FOUND' -Message 'The target does not exist.'
-    }
-
-    $normalizedPath = Resolve-CanonicalExistingPath $lexicalPath
-    $volumeRoot = [System.IO.Path]::GetPathRoot($normalizedPath)
-
-    $targetItem = Get-Item -LiteralPath $normalizedPath -Force -ErrorAction Stop
-    Assert-TargetReparseSafe -TargetItem $targetItem
-
-    $userProfile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
-    $exactProtectedRoots = @($userProfile) + @($ProtectedRoot)
-    foreach ($protectedPath in $exactProtectedRoots) {
-        if ([string]::IsNullOrWhiteSpace($protectedPath)) { continue }
-        if ($protectedPath.StartsWith('\\', [StringComparison]::Ordinal) -or -not (Test-FullyQualifiedLocalPath $protectedPath)) {
-            Stop-Safely -ErrorCode 'PROTECTED_ROOT_INVALID' -Message "ProtectedRoot is not absolute: $protectedPath"
-        }
-        $normalizedProtectedPath = Get-ComparablePath $protectedPath
-        if (-not (Test-Path -LiteralPath $normalizedProtectedPath)) {
-            Stop-Safely -ErrorCode 'PROTECTED_ROOT_NOT_FOUND' -Message "ProtectedRoot does not exist: $normalizedProtectedPath"
-        }
-        $normalizedProtectedPath = Resolve-CanonicalExistingPath $normalizedProtectedPath
-        if (Test-PathSameOrChild $normalizedProtectedPath $normalizedPath) {
-            Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message "The target is equal to or contains a protected root: $normalizedProtectedPath"
-        }
-    }
-
-    $protectedSubtrees = @(
-        [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows),
-        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles),
-        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86),
-        [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData),
-        [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData),
-        [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData),
-        (Join-Path $userProfile '.codex'),
-        (Join-Path $userProfile '.claude'),
-        (Join-Path $userProfile '.agents'),
-        (Join-Path $userProfile '.config'),
-        (Join-Path $volumeRoot '$Recycle.Bin'),
-        (Join-Path $volumeRoot 'System Volume Information')
-    )
-    foreach ($protectedSubtree in $protectedSubtrees) {
-        if ([string]::IsNullOrWhiteSpace($protectedSubtree)) { continue }
-        if ((Test-PathSameOrChild $normalizedPath $protectedSubtree) -or (Test-PathSameOrChild $protectedSubtree $normalizedPath)) {
-            Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message "The target overlaps a protected system or configuration subtree: $protectedSubtree"
-        }
-    }
-
-    if ($ExpectedFileCount -lt 0 -or $ExpectedDirectoryCount -lt 0 -or $ExpectedBytes -lt 0 -or
-        (-not [string]::IsNullOrWhiteSpace($ExpectedMetadataFingerprint) -and $ExpectedMetadataFingerprint -notmatch '^[A-Fa-f0-9]{64}$')) {
-        Stop-Safely -ErrorCode 'EXPECTED_SNAPSHOT_INVALID' -Message 'Expected counts/bytes must be non-negative and the optional metadata fingerprint must be SHA-256.'
-    }
-    $snapshot = Get-TargetSnapshot -TargetItem $targetItem
-    if ($snapshot.Type -ne $ExpectedType) {
-        Stop-Safely -ErrorCode 'SNAPSHOT_TYPE_MISMATCH' -Message "Expected $ExpectedType but found $($snapshot.Type)."
-    }
-    if ($snapshot.FileCount -ne $ExpectedFileCount -or $snapshot.DirectoryCount -ne $ExpectedDirectoryCount -or $snapshot.Bytes -ne $ExpectedBytes) {
-        Stop-Safely -ErrorCode 'SNAPSHOT_DRIFT' -Message 'The target counts or byte size changed after authorization.' -Evidence @{
-            ActualFileCount = $snapshot.FileCount
-            ActualDirectoryCount = $snapshot.DirectoryCount
-            ActualBytes = $snapshot.Bytes
-        }
-    }
-    if (-not [string]::IsNullOrWhiteSpace($ExpectedMetadataFingerprint) -and
-        -not [string]::Equals($ExpectedMetadataFingerprint, [string] $snapshot.Fingerprint, [StringComparison]::OrdinalIgnoreCase)) {
-        Stop-Safely -ErrorCode 'SNAPSHOT_DRIFT' -Message 'The target metadata fingerprint changed after authorization.' -Evidence @{
-            ActualMetadataFingerprint = $snapshot.Fingerprint
-        }
-    }
-    if (-not $ValidateOnly -and [string]::IsNullOrWhiteSpace($ExpectedMetadataFingerprint)) {
-        Stop-Safely -ErrorCode 'EXPECTED_SNAPSHOT_INVALID' -Message 'ExpectedMetadataFingerprint is required for a recycle operation.'
-    }
-
     if (-not [Environment]::UserInteractive) {
         Stop-Safely -ErrorCode 'NON_INTERACTIVE_SESSION' -Message 'The recycle API requires an interactive Windows session.'
     }
@@ -526,9 +468,189 @@ try {
             Stop-Safely -ErrorCode 'IDENTITY_MISMATCH' -Message 'The helper identity does not match Explorer in the current session.'
         }
     } catch {
-        if ($_.Exception.Message -like '*IDENTITY_MISMATCH*') { throw }
         Stop-Safely -ErrorCode 'IDENTITY_UNVERIFIABLE' -Message 'Explorer ownership could not be verified; refusing to recycle.'
     }
+    return [pscustomobject]@{
+        Identity = $currentIdentity.Name
+        Sid = $currentIdentity.User.Value
+        SessionId = $currentSessionId
+    }
+}
+
+function Get-LocalAppDataPath {
+    # Do not trust a caller-controlled TEMP or TMP environment variable.
+    return [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+}
+
+function Assert-TempFileAvailable {
+    param([string] $Path)
+
+    # Probe without reading any bytes. Never force-close a handle or retry
+    # with more access. A passing probe cannot establish that a file is unused.
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        $stream.Dispose()
+    } catch {
+        Stop-Safely -ErrorCode 'TEMP_ITEM_UNAVAILABLE' -Message "The selected Temp item is open or inaccessible: $Path"
+    }
+}
+
+function Assert-TempItemName {
+    param([string] $Name)
+
+    if ($Name -in @('.git','.codex','.claude','.agents','.config','.gemini','.dsh','.qoder','.qoder-cn','.deletion-quarantine',
+        '.file-deletion-safety-rules-backups','.env') -or $Name -match '^\.env\.|[.](db|sqlite|sqlite3|pfx|pem|key)$') {
+        Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message 'The temporary item overlaps protected content.'
+    }
+}
+
+function Assert-LocalDataScope {
+    param([string] $Target, [string] $LocalData, [switch] $UserTempScope)
+
+    if ([string]::IsNullOrWhiteSpace($LocalData) -or -not (Test-FullyQualifiedLocalPath $LocalData)) {
+        Stop-Safely -ErrorCode 'PROTECTED_ROOT_INVALID' -Message 'Local application data could not be resolved.'
+    }
+    $tempRoot = Join-Path $LocalData 'Temp'
+    if (Test-PathSame $Target $tempRoot) {
+        Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message 'The user Temp directory itself is protected. Select specific reviewed children instead.'
+    }
+    $inTemp = Test-PathSameOrChild $Target $tempRoot
+    if ($UserTempScope) {
+        if (-not $inTemp) {
+            Stop-Safely -ErrorCode 'TEMP_SCOPE_MISMATCH' -Message 'AllowUserTemp accepts only a specific child of the current user LocalAppData\Temp.'
+        }
+        # The target has already been expanded to long names, component by component.
+        # Verify the independently resolved base too. Neither may traverse a link.
+        $realTemp = Resolve-CanonicalExistingPath $tempRoot
+        if (-not (Test-PathSame $realTemp $tempRoot) -or -not (Test-PathSameOrChild $Target $realTemp) -or
+            (Test-PathSame $Target $realTemp)) {
+            Stop-Safely -ErrorCode 'TEMP_SCOPE_MISMATCH' -Message 'The user Temp boundary could not be verified.'
+        }
+        foreach ($segment in $Target.Substring($realTemp.Length + 1).Split('\')) {
+            Assert-TempItemName $segment
+        }
+    } elseif ($inTemp) {
+        Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message 'A reviewed user Temp child requires explicit AllowUserTemp scope.'
+    } elseif ((Test-PathSameOrChild $Target $LocalData) -or (Test-PathSameOrChild $LocalData $Target)) {
+        Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message 'The target overlaps local application data.'
+    }
+}
+
+function Get-CheckedRecycleTarget {
+    param([string] $LiteralPath, [string[]] $ProtectedRoot, [switch] $UserTempScope)
+
+    if ([string]::IsNullOrWhiteSpace($LiteralPath)) {
+        Stop-Safely -ErrorCode 'PATH_NOT_ABSOLUTE' -Message 'LiteralPath must be an absolute filesystem path.'
+    }
+    if ($LiteralPath.StartsWith('\\', [StringComparison]::Ordinal)) {
+        Stop-Safely -ErrorCode 'UNC_PATH_UNSUPPORTED' -Message 'UNC and device paths are not supported.'
+    }
+    if (-not (Test-FullyQualifiedLocalPath $LiteralPath)) {
+        Stop-Safely -ErrorCode 'PATH_NOT_ABSOLUTE' -Message 'LiteralPath must be a fully qualified local-drive path.'
+    }
+    if ($LiteralPath.IndexOf('*') -ge 0 -or $LiteralPath.IndexOf('?') -ge 0) {
+        Stop-Safely -ErrorCode 'PATH_WILDCARD_UNSUPPORTED' -Message 'Wildcard characters are not allowed.'
+    }
+    if ($LiteralPath.IndexOf(':', 2) -ge 0) {
+        Stop-Safely -ErrorCode 'ALTERNATE_STREAM_UNSUPPORTED' -Message 'Alternate data stream paths are not supported.'
+    }
+
+    if ($LiteralPath -match '%[^%]+%|(?:^|[\\/])\.\.?(?:[\\/]|$)') {
+        Stop-Safely -ErrorCode 'PATH_NOT_ABSOLUTE' -Message 'Use an expanded path without relative components.'
+    }
+    $lexicalPath = Get-ComparablePath $LiteralPath
+    $volumeRoot = [System.IO.Path]::GetPathRoot($lexicalPath)
+    if (Test-PathSame $lexicalPath $volumeRoot) {
+        Stop-Safely -ErrorCode 'TARGET_IS_VOLUME_ROOT' -Message 'A volume root cannot be recycled by this helper.'
+    }
+    try {
+        $normalizedPath = Resolve-CanonicalExistingPath $lexicalPath
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        Stop-Safely -ErrorCode 'TARGET_NOT_FOUND' -Message 'The target does not exist.'
+    }
+    $volumeRoot = [System.IO.Path]::GetPathRoot($normalizedPath)
+
+    $targetItem = Get-Item -LiteralPath $normalizedPath -Force -ErrorAction Stop
+    Assert-TargetReparseSafe -TargetItem $targetItem
+
+    $userProfile = [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
+    $exactProtectedRoots = @($userProfile) + @($ProtectedRoot)
+    foreach ($protectedPath in $exactProtectedRoots) {
+        if ([string]::IsNullOrWhiteSpace($protectedPath) -or $protectedPath -match '[?*]|%[^%]+%' -or $protectedPath.Length -lt 3 -or $protectedPath.IndexOf(':', 2) -ge 0) {
+            Stop-Safely -ErrorCode 'PROTECTED_ROOT_INVALID' -Message 'ProtectedRoot requires an expanded literal local path.'
+        }
+        if ($protectedPath.StartsWith('\\', [StringComparison]::Ordinal) -or -not (Test-FullyQualifiedLocalPath $protectedPath)) {
+            Stop-Safely -ErrorCode 'PROTECTED_ROOT_INVALID' -Message "ProtectedRoot is not absolute: $protectedPath"
+        }
+        $normalizedProtectedPath = Get-ComparablePath $protectedPath
+        try {
+            $normalizedProtectedPath = Resolve-CanonicalExistingPath $normalizedProtectedPath
+        } catch [System.Management.Automation.ItemNotFoundException] {
+            Stop-Safely -ErrorCode 'PROTECTED_ROOT_NOT_FOUND' -Message "ProtectedRoot does not exist: $normalizedProtectedPath"
+        }
+        if (Test-PathSameOrChild $normalizedProtectedPath $normalizedPath) {
+            Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message "The target is equal to or contains a protected root: $normalizedProtectedPath"
+        }
+    }
+
+    Assert-LocalDataScope $normalizedPath (Get-LocalAppDataPath) -UserTempScope:$UserTempScope
+    $protectedSubtrees = @(
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::Windows),
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles),
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86),
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData),
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ApplicationData),
+        (Join-Path $userProfile '.codex'),
+        (Join-Path $userProfile '.claude'),
+        (Join-Path $userProfile '.agents'),
+        (Join-Path $userProfile '.config'),
+        (Join-Path $userProfile '.dsh'),
+        (Join-Path $userProfile '.gemini'),
+        (Join-Path $userProfile '.qoder'),
+        (Join-Path $userProfile '.qoder-cn'),
+        (Join-Path $userProfile '.file-deletion-safety-rules-backups'),
+        (Join-Path $volumeRoot '$Recycle.Bin'),
+        (Join-Path $volumeRoot 'System Volume Information')
+    )
+    foreach ($protectedSubtree in $protectedSubtrees) {
+        if ([string]::IsNullOrWhiteSpace($protectedSubtree)) { continue }
+        if ((Test-PathSameOrChild $normalizedPath $protectedSubtree) -or (Test-PathSameOrChild $protectedSubtree $normalizedPath)) {
+            Stop-Safely -ErrorCode 'PROTECTED_TARGET' -Message "The target overlaps a protected system or configuration subtree: $protectedSubtree"
+        }
+    }
+    return $targetItem
+}
+
+function Assert-ExpectedSnapshot {
+    param([psobject] $Snapshot)
+
+    if ($ExpectedFileCount -lt 0 -or $ExpectedDirectoryCount -lt 0 -or $ExpectedBytes -lt 0 -or
+        (-not [string]::IsNullOrWhiteSpace($ExpectedMetadataFingerprint) -and $ExpectedMetadataFingerprint -notmatch '^[A-Fa-f0-9]{64}$')) {
+        Stop-Safely -ErrorCode 'EXPECTED_SNAPSHOT_INVALID' -Message 'Expected counts/bytes must be non-negative and the optional metadata fingerprint must be SHA-256.'
+    }
+    if ($snapshot.Type -ne $ExpectedType) {
+        Stop-Safely -ErrorCode 'SNAPSHOT_TYPE_MISMATCH' -Message "Expected $ExpectedType but found $($snapshot.Type)."
+    }
+    if ($snapshot.FileCount -ne $ExpectedFileCount -or $snapshot.DirectoryCount -ne $ExpectedDirectoryCount -or $snapshot.Bytes -ne $ExpectedBytes) {
+        Stop-Safely -ErrorCode 'SNAPSHOT_DRIFT' -Message 'The target counts or byte size changed after authorization.' -Evidence @{
+            ActualFileCount = $snapshot.FileCount
+            ActualDirectoryCount = $snapshot.DirectoryCount
+            ActualBytes = $snapshot.Bytes
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedMetadataFingerprint) -and
+        -not [string]::Equals($ExpectedMetadataFingerprint, [string] $snapshot.Fingerprint, [StringComparison]::OrdinalIgnoreCase)) {
+        Stop-Safely -ErrorCode 'SNAPSHOT_DRIFT' -Message 'The target metadata fingerprint changed after authorization.' -Evidence @{
+            ActualMetadataFingerprint = $snapshot.Fingerprint
+        }
+    }
+    if (-not $ValidateOnly -and [string]::IsNullOrWhiteSpace($ExpectedMetadataFingerprint)) {
+        Stop-Safely -ErrorCode 'EXPECTED_SNAPSHOT_INVALID' -Message 'ExpectedMetadataFingerprint is required for a recycle operation.'
+    }
+}
+
+function Get-RecycleVolumeContext {
+    param([string] $VolumeRoot, [psobject] $Snapshot, [psobject] $Session)
 
     $driveLetter = $volumeRoot.Substring(0, 1)
     try {
@@ -592,32 +714,27 @@ try {
         }
     }
 
-    $recyclePath = Join-Path $volumeRoot ('$Recycle.Bin\' + $currentIdentity.User.Value)
+    $recyclePath = Join-Path $volumeRoot ('$Recycle.Bin\' + $Session.Sid)
     try {
         $entryNamesBefore = @(Get-RecycleEntryNames -RecyclePath $recyclePath)
     } catch {
         Stop-Safely -ErrorCode 'RECYCLE_BIN_UNVERIFIABLE' -Message 'The current user Recycle Bin entries cannot be read.'
     }
-
-    $commonEvidence = @{
-        NormalizedPath = $normalizedPath
-        Type = $snapshot.Type
-        FileCount = $snapshot.FileCount
-        DirectoryCount = $snapshot.DirectoryCount
-        Bytes = $snapshot.Bytes
-        MetadataFingerprint = $snapshot.Fingerprint
-        Identity = $currentIdentity.Name
-        Sid = $currentIdentity.User.Value
-        SessionId = $currentSessionId
+    return [pscustomobject]@{
+        RecyclePath = $recyclePath
+        EntryNamesBefore = $entryNamesBefore
         VolumeId = $volumeIdMatch.Value
         RecycleCapacityBytes = $capacityBytes
         RecycleUsedBytes = $currentRecycleBytes
         RecycleAvailableBytes = $availableRecycleBytes
     }
-    if ($ValidateOnly) {
-        Write-ResultAndExit -Status 'VALIDATED' -ErrorCode 'NONE' -Message 'All preflight checks passed; no recycle operation was performed.' -ExitCode 0 -Evidence $commonEvidence
-    }
+}
 
+function Invoke-VerifiedRecycle {
+    param([string] $NormalizedPath, [psobject] $Snapshot, [psobject] $Volume, [hashtable] $CommonEvidence)
+
+    $recyclePath = $Volume.RecyclePath
+    $entryNamesBefore = $Volume.EntryNamesBefore
     try {
         [void] (Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop)
     } catch {
@@ -627,9 +744,8 @@ try {
     if (-not (Test-Path -LiteralPath $normalizedPath)) {
         Stop-Safely -ErrorCode 'TARGET_NOT_FOUND' -Message 'The target disappeared before the recycle operation.' -Evidence $commonEvidence
     }
-    $finalTargetItem = Get-Item -LiteralPath $normalizedPath -Force -ErrorAction Stop
-    Assert-TargetReparseSafe -TargetItem $finalTargetItem
-    $finalSnapshot = Get-TargetSnapshot -TargetItem $finalTargetItem
+    $finalTargetItem = Get-CheckedRecycleTarget -LiteralPath $normalizedPath -ProtectedRoot $ProtectedRoot -UserTempScope:$AllowUserTemp
+    $finalSnapshot = Get-TargetSnapshot -TargetItem $finalTargetItem -UserTempScope:$AllowUserTemp
     if (-not (Test-TargetSnapshotSame -Expected $snapshot -Actual $finalSnapshot)) {
         Stop-Safely -ErrorCode 'SNAPSHOT_DRIFT' -Message 'The target changed after preflight and before the recycle operation.' -Evidence @{
             AuthorizedFileCount = $snapshot.FileCount
@@ -693,9 +809,58 @@ try {
     $successEvidence['RecycleDataMetadataFingerprint'] = $matchingEvidence[0].DataSnapshot.Fingerprint
     $successEvidence['DeletedAtUtc'] = $matchingEvidence[0].Metadata.DeletedAtUtc.ToString('o')
     Write-ResultAndExit -Status 'RECYCLED_VERIFIED' -ErrorCode 'NONE' -Message 'The source is absent and one exact new current-user Recycle Bin metadata/data pair was verified.' -ExitCode 0 -Evidence $successEvidence
-} catch {
-    Write-ResultAndExit -Status 'FAILED' -ErrorCode 'INTERNAL_ERROR' -Message $_.Exception.Message -ExitCode 5
 }
+
+function Invoke-RecycleMain {
+    try {
+        # Session checks precede all access to a user-supplied path.
+        $session = Get-VerifiedRecycleSession
+        if ($operationMode -eq 'Session') {
+            if (-not $CheckSession) { Stop-Safely 'MODE_INVALID' 'CheckSession must be enabled.' }
+            Write-ResultAndExit -Status 'SESSION_VERIFIED' -ErrorCode 'NONE' -Message 'Desktop session verified. No target was read.' -ExitCode 0 -Evidence @{
+                Identity = $session.Identity; Sid = $session.Sid; SessionId = $session.SessionId
+            }
+            return
+        }
+        if (($operationMode -eq 'Inspect' -and -not $InspectOnly) -or ($validationRequested -and -not $ValidateOnly)) {
+            Stop-Safely 'MODE_INVALID' 'A read-only switch cannot be explicitly disabled.'
+        }
+        $target = Get-CheckedRecycleTarget -LiteralPath $LiteralPath -ProtectedRoot $ProtectedRoot -UserTempScope:$AllowUserTemp
+        $normalizedPath = Get-ComparablePath $target.FullName
+        $snapshot = Get-TargetSnapshot -TargetItem $target -UserTempScope:$AllowUserTemp
+        if ($operationMode -eq 'Snapshot') { Assert-ExpectedSnapshot $snapshot }
+        $volume = Get-RecycleVolumeContext ([IO.Path]::GetPathRoot($normalizedPath)) $snapshot $session
+        $evidence = @{
+            NormalizedPath = $normalizedPath
+            UserTempScope = [bool] $AllowUserTemp
+            Type = $snapshot.Type
+            FileCount = $snapshot.FileCount
+            DirectoryCount = $snapshot.DirectoryCount
+            Bytes = $snapshot.Bytes
+            MetadataFingerprint = $snapshot.Fingerprint
+            Identity = $session.Identity
+            Sid = $session.Sid
+            SessionId = $session.SessionId
+            VolumeId = $volume.VolumeId
+            RecycleCapacityBytes = $volume.RecycleCapacityBytes
+            RecycleUsedBytes = $volume.RecycleUsedBytes
+            RecycleAvailableBytes = $volume.RecycleAvailableBytes
+        }
+        if ($operationMode -eq 'Inspect') {
+            Write-ResultAndExit -Status 'INSPECTED' -ErrorCode 'NONE' -Message 'Snapshot only. No authorization was checked and no file was moved.' -ExitCode 0 -Evidence $evidence
+            return
+        }
+        if ($ValidateOnly) {
+            Write-ResultAndExit -Status 'VALIDATED' -ErrorCode 'NONE' -Message 'All preflight checks passed. No file was moved.' -ExitCode 0 -Evidence $evidence
+            return
+        }
+        if ($operationMode -ne 'Snapshot' -or $InspectOnly -or $CheckSession -or $validationRequested) {
+            Stop-Safely 'MODE_INVALID' 'A complete execution snapshot is required.'
+        }
+        Invoke-VerifiedRecycle $normalizedPath $snapshot $volume $evidence
+    } catch {
+        Write-ResultAndExit -Status 'FAILED' -ErrorCode 'INTERNAL_ERROR' -Message $_.Exception.Message -ExitCode 5
+    }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
