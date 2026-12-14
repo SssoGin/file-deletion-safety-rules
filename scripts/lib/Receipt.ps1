@@ -62,9 +62,17 @@ function Assert-UpgradeSources {
     # A matching receipt alone cannot vouch for arbitrary replacement bytes.
     $version = $Receipt.PackageVersion
     if ($Receipt.SchemaVersion -eq 2) {
-        if (-not $HasLegacyBlocks -and $Receipt.PolicySha256 -eq $Manifest.policy.sha256 -and
+        # Keep the old receipt-only migration for pre-1.3.1 profiles whose
+        # entire shared payload already matches this package.
+        if (-not $HasLegacyBlocks -and [semver] $version -lt [semver] '1.3.1' -and
+            $Receipt.PolicySha256 -eq $Manifest.policy.sha256 -and
             $Receipt.HelperSha256 -eq $Manifest.helper.sha256 -and
             $Receipt.QuarantineSha256 -eq $Manifest.quarantine.sha256) { return }
+        # A previous schema-2 installation must match its released bytes exactly.
+        if (-not $HasLegacyBlocks -and $version -ceq '1.3.1' -and
+            $Receipt.PolicySha256 -eq '0F80E00AC0DD7C12342A4072E41B9348EC5CB017FCD36C926D66D7572918F6B2' -and
+            $Receipt.HelperSha256 -eq 'D2B36FF23CB171CF288C46B9E2805FF2360D037F531031F8253C01F67CF8ABDA' -and
+            $Receipt.QuarantineSha256 -eq '51D931E59E92C7EC6177C0A0DC825D51F0E0FF90349771E52746696AC02C6B73') { return }
         throw 'The installed three-file set is not a verified upgrade source.'
     }
     $previousHelper = '70A676487C3F08480EB4891D09CD85802FD81B06A1B80621D7720B24EAB9212A'

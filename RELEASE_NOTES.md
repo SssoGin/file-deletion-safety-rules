@@ -1,3 +1,23 @@
+# v1.3.2 — Recycle path checks / 回收路径预检
+
+## English
+
+- Check the longest source path and the projected Recycle Bin path during inspection, validation and immediately before the recycle request. Include empty directories, extension length and UTF-16 separators. A length of 260 or more stops the request with `RECYCLE_PATH_TOO_LONG`. Both lengths are available in `Evidence`.
+- Ordinary cleanup defaults to the Recycle Bin. A refusal leaves the original in place. Quarantine requires an explicit request. Shorter paths still require post-operation recovery evidence.
+- Upgrade from v1.3.1 only when all three installed files match the published hashes. The quarantine helper and six client blocks are unchanged. Repeat the same-volume compatibility test before recycling real data.
+
+## 简体中文
+
+- 检查、验证和调用回收接口前都核对最长原路径与预计回收路径，计入空目录、扩展名和分隔符。任一路径达到 260 个 UTF-16 代码单元就返回 `RECYCLE_PATH_TOO_LONG`。可在 `Evidence` 查看两项长度。
+- 普通清理默认送入回收站。预检失败时保留原件，只有明确要求才隔离。短路径也必须在执行后核验恢复证据。
+- 从 v1.3.1 升级须匹配原版三个文件的哈希。隔离脚本和六端规则块保持不变。升级后首次回收真实数据前，须重新完成同卷兼容性测试。
+
+Quarantine SHA-256 / 隔离脚本哈希 `51D931E59E92C7EC6177C0A0DC825D51F0E0FF90349771E52746696AC02C6B73`
+
+Recycle Bin SHA-256 / 回收站脚本哈希 `5037A36D4242A2819F1052A3C1C8A1E17582D975210AE8BBF11B70D1506C5E5C`
+
+---
+
 # v1.3.1 — Centralized quarantine / 集中隔离
 
 ## English

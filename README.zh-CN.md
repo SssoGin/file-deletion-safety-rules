@@ -2,7 +2,9 @@
 
 [English](README.md) | **简体中文**
 
-**1.3.1** 适用于 Windows 上的 Codex、Claude Code、OpenCode、DeepSeek Harness、Antigravity 和 Qoder 国际版。
+**1.3.2** 适用于 Windows 上的 Codex、Claude Code、OpenCode、DeepSeek Harness、Antigravity 和 Qoder 国际版。
+
+**普通清理默认送入回收站（模式 B）。** 只有明确要求隔离才使用模式 A。回收前会检查最长原路径和预计回收路径，超限时保留原件。
 
 ## 先看状态，再决定改什么
 
@@ -53,8 +55,8 @@ Antigravity 使用 `~/.gemini/GEMINI.md`，参见[规则文档](https://antigrav
 
 | 请求 | 处理方式 | 恢复与空间 |
 |---|---|---|
+| 删除、清理、移除 | B（默认），检查身份、容量和路径后请求送入当前用户回收站 | 核验恢复证据后才算成功，不释放空间 |
 | 明确要求隔离 | A，同卷移到 `.deletion-quarantine` 批次目录 | 可恢复，不释放空间 |
-| 删除、清理、移除 | B，在身份、容量和证据检查通过后送入当前用户回收站 | 可恢复，不释放空间 |
 | 永久删除、彻底删除、清理空间 | C，先展示精确范围和不可恢复影响，取得相应确认 | 不进回收站，Agent 无法恢复 |
 
 新会话默认开启。可以直接说「查询文件安全删除规则状态」「关闭文件安全删除规则」「启用文件安全删除规则」。只有直接、明确的命令才切换。问句、引用、否定和含义不清的表达不切换。关闭只对当前会话中尚未开始的操作有效，不落盘，不跨客户端。新会话、切换 Agent 或恢复后状态不明确时默认开启。其他权限和项目要求仍有效。
@@ -129,6 +131,8 @@ $reviewedPaths | .\scripts\Format-CleanupLocation.ps1
 | `-InspectOnly -LiteralPath <单个文件或目录>` | `INSPECTED` | 读取目标数量、字节、指纹和卷容量，不核对授权 |
 | `-ValidateOnly` 加预期类型、数量、字节和保护根 | `VALIDATED` | 核对快照及环境，返回要绑定的元数据指纹 |
 
+检查和验证结果的 `Evidence` 会给出最长原路径 `SourcePathChars` 和预计回收路径 `ProjectedRecyclePathChars`。二者均按 UTF-16 代码单元统计，包含空目录在内的所有后代。脚本按 [Windows 传统路径长度限制](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation) 保守预检，给结尾空字符留一位，最多接受 259。短路径通过预检仍须验证实际回收结果。
+
 处理用户 Temp 子项时，检查、验证和执行须对同一路径使用同一 `-AllowUserTemp` 范围，并核对 `Evidence.UserTempScope`。真实执行还要有确认卡、相应授权、同卷兼容性验证和完整指纹。只有 `RECYCLED_VERIFIED` 及恢复证据齐全才算回收成功。helper 哈希改变后应重新验证同卷兼容性。元数据指纹不等同于文件内容哈希。
 
 ### 失败时怎么办
@@ -144,6 +148,7 @@ $reviewedPaths | .\scripts\Format-CleanupLocation.ps1
 | `PROTECTED_TARGET` / `TEMP_SCOPE_MISMATCH` | 检查是否选中了目录根、受保护路径或超出当前用户 Temp 的目标 |
 | `NON_INTERACTIVE_SESSION` / `EXPLORER_NOT_FOUND` / `SESSION_MISMATCH` / `IDENTITY_MISMATCH` / `IDENTITY_UNVERIFIABLE` | 当前 Agent 运行环境不支持自动回收站，没有移动任何文件。用户可手动回收或明确选择隔离 |
 | `TEMP_ITEM_UNAVAILABLE` | 临时文件被占用或无法访问。保留该项，不强制关闭程序。独占只读检查成功也不能替代用途判断 |
+| `RECYCLE_PATH_TOO_LONG` | 任一长度达到 260。保留原件，报告两项长度，不自动隔离或永久删除 |
 | `SAFETY_INCIDENT` | 原目标消失但恢复证据不足，立即停止后续清理并核查恢复手段 |
 
 ## 获取与脚本兼容性

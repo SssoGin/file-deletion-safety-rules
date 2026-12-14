@@ -190,6 +190,32 @@ function Get-MetadataFingerprint {
     }
 }
 
+function Assert-RecyclePathBudget {
+    param(
+        [Parameter(Mandatory)][string] $SourcePath,
+        [Parameter(Mandatory)][string] $RecyclePath,
+        [Parameter(Mandatory)][long] $LongestSuffix
+    )
+
+    # NTFS can enumerate paths that the Shell cannot reliably recycle.
+    # Count UTF-16 units and the separating slash, including empty directories.
+    # Reserve "$R" plus 32 generated characters and the original extension.
+    # This deliberately conservative estimate cannot guarantee recovery.
+    $sourceChars = $SourcePath.Length + $LongestSuffix
+    $binChars = $RecyclePath.TrimEnd('\').Length + 1 + 34 +
+        [IO.Path]::GetExtension($SourcePath).Length + $LongestSuffix
+    $budget = @{
+        SourcePathChars = $sourceChars
+        ProjectedRecyclePathChars = $binChars
+        LimitIncludingTerminator = 260
+    }
+    if ($LongestSuffix -lt 0 -or $sourceChars -ge $budget.LimitIncludingTerminator -or
+        $binChars -ge $budget.LimitIncludingTerminator) {
+        Stop-Safely -ErrorCode 'RECYCLE_PATH_TOO_LONG' -Message 'The source or projected Recycle Bin path may exceed the Shell path limit. Keep the original in place.' -Evidence $budget
+    }
+    return $budget
+}
+
 function Get-TargetSnapshot {
     param(
         [Parameter(Mandatory)][System.IO.FileSystemInfo] $TargetItem,
@@ -205,12 +231,14 @@ function Get-TargetSnapshot {
             FileCount = [long] 1
             DirectoryCount = [long] 0
             Bytes = [long] $TargetItem.Length
+            LongestSuffix = 0L
             Fingerprint = Get-MetadataFingerprint -Records $records
         }
     }
 
     $fileCount = [long] 0
     $directoryCount = [long] 1
+    $longestSuffix = 0L
     $byteCount = [long] 0
     $records = [System.Collections.Generic.List[string]]::new()
     $records.Add('D|.')
@@ -233,6 +261,7 @@ function Get-TargetSnapshot {
             }
             if ($UserTempScope) { Assert-TempItemName $child.Name }
             $relativePath = $child.FullName.Substring($TargetItem.FullName.Length).TrimStart([char[]]@('\', '/'))
+            $longestSuffix = [Math]::Max($longestSuffix, [long] (1 + $relativePath.Length))
             if ($child.PSIsContainer) {
                 $directoryCount++
                 $records.Add('D|' + [string] $relativePath.Length + ':' + $relativePath)
@@ -255,6 +284,7 @@ function Get-TargetSnapshot {
         FileCount = $fileCount
         DirectoryCount = $directoryCount
         Bytes = $byteCount
+        LongestSuffix = $longestSuffix
         Fingerprint = Get-MetadataFingerprint -Records @($records)
     }
 }
@@ -738,16 +768,8 @@ function Get-RecycleVolumeContext {
     }
 }
 
-function Invoke-VerifiedRecycle {
-    param([string] $NormalizedPath, [psobject] $Snapshot, [psobject] $Volume, [hashtable] $CommonEvidence)
-
-    $recyclePath = $Volume.RecyclePath
-    $entryNamesBefore = $Volume.EntryNamesBefore
-    try {
-        [void] (Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop)
-    } catch {
-        Stop-Safely -ErrorCode 'RECYCLE_RUNTIME_UNAVAILABLE' -Message 'The Microsoft Recycle Bin runtime could not be loaded.' -Evidence $commonEvidence
-    }
+function Assert-FinalRecycleTarget {
+    param([string] $NormalizedPath, [psobject] $Snapshot, [string] $RecyclePath, [hashtable] $CommonEvidence)
 
     if (-not (Test-Path -LiteralPath $normalizedPath)) {
         Stop-Safely -ErrorCode 'TARGET_NOT_FOUND' -Message 'The target disappeared before the recycle operation.' -Evidence $commonEvidence
@@ -768,6 +790,21 @@ function Invoke-VerifiedRecycle {
         }
     }
 
+    $null = Assert-RecyclePathBudget -SourcePath $normalizedPath -RecyclePath $recyclePath -LongestSuffix $finalSnapshot.LongestSuffix
+}
+
+function Invoke-VerifiedRecycle {
+    param([string] $NormalizedPath, [psobject] $Snapshot, [psobject] $Volume, [hashtable] $CommonEvidence)
+
+    $recyclePath = $Volume.RecyclePath
+    $entryNamesBefore = $Volume.EntryNamesBefore
+    try {
+        [void] (Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop)
+    } catch {
+        Stop-Safely -ErrorCode 'RECYCLE_RUNTIME_UNAVAILABLE' -Message 'The Microsoft Recycle Bin runtime could not be loaded.' -Evidence $commonEvidence
+    }
+
+    Assert-FinalRecycleTarget $normalizedPath $snapshot $recyclePath $commonEvidence
     $operationStartedAtUtc = [DateTime]::UtcNow
     try {
         if ($snapshot.Type -eq 'Directory') {
@@ -838,8 +875,12 @@ function Invoke-RecycleMain {
         $snapshot = Get-TargetSnapshot -TargetItem $target -UserTempScope:$AllowUserTemp
         if ($operationMode -eq 'Snapshot') { Assert-ExpectedSnapshot $snapshot }
         $volume = Get-RecycleVolumeContext ([IO.Path]::GetPathRoot($normalizedPath)) $snapshot $session
+        $budget = Assert-RecyclePathBudget -SourcePath $normalizedPath -RecyclePath $volume.RecyclePath -LongestSuffix $snapshot.LongestSuffix
         $evidence = @{
             NormalizedPath = $normalizedPath
+            SourcePathChars = $budget.SourcePathChars
+            ProjectedRecyclePathChars = $budget.ProjectedRecyclePathChars
+            LimitIncludingTerminator = $budget.LimitIncludingTerminator
             UserTempScope = [bool] $AllowUserTemp
             Type = $snapshot.Type
             FileCount = $snapshot.FileCount

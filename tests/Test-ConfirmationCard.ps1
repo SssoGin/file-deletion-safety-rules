@@ -29,6 +29,11 @@ $policyText = Read-StrictUtf8Text -LiteralPath (Join-Path $packageRoot 'policy\f
 $englishReadme = Read-StrictUtf8Text -LiteralPath (Join-Path $packageRoot 'README.md')
 $chineseReadme = Read-StrictUtf8Text -LiteralPath (Join-Path $packageRoot 'README.zh-CN.md')
 
+Assert-Matches -Text $policyText -Pattern '默认使用模式 B.*只有用户明确要求隔离时才使用模式 A.*保留原件.*不自动改用隔离或永久删除' -Message 'Cleanup must default to the Recycle Bin and keep refused targets in place.'
+foreach ($doc in @($policyText, $englishReadme, $chineseReadme)) {
+    Assert-Matches -Text $doc -Pattern 'SourcePathChars.*ProjectedRecyclePathChars.*RECYCLE_PATH_TOO_LONG' -Message 'Path evidence and refusal handling must be documented.'
+}
+
 Assert-Matches -Text $policyText -Pattern '仅在用户明确授权.*有限永久删除例外.*安装或读取本规则不自动产生该授权' -Message 'RED: the distributed policy grants a temporary-file exception without explicit user authorization.'
 Assert-Matches -Text $chineseReadme -Pattern '例外须由用户明确授权.*安装或读取本包不自动产生该授权' -Message 'RED: Chinese README omits the temporary-file authorization boundary.'
 Assert-Matches -Text $englishReadme -Pattern 'covered by explicit user authorization.*Installing or reading this package does not grant that exception' -Message 'RED: English README omits the temporary-file authorization boundary.'

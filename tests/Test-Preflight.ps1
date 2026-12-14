@@ -27,7 +27,7 @@ function Stop-Safely {
 }
 function Get-VerifiedRecycleSession { return @{ Identity = 'fixture'; Sid = 'fixture'; SessionId = 1 } }
 function Get-RecycleVolumeContext {
-    return @{ VolumeId = 'fixture'; RecycleCapacityBytes = 10MB; RecycleUsedBytes = 0; RecycleAvailableBytes = 10MB }
+    return @{ RecyclePath = 'X:\$Recycle.Bin\fixture'; VolumeId = 'fixture'; RecycleCapacityBytes = 10MB; RecycleUsedBytes = 0; RecycleAvailableBytes = 10MB }
 }
 function Write-ResultAndExit {
     param($Status, $ErrorCode, $Message, $ExitCode, $Evidence)
@@ -71,10 +71,16 @@ foreach ($name in @('.qoder','.qoder-cn')) {
     Assert-Refusal "ProtectedTempProfile-$name" 'PROTECTED_TARGET' { Get-CheckedRecycleTarget $clientDir @() -UserTempScope }
 }
 
+# No operating-system deletion is called in these path-budget tests.
+$probeSnapshot = Get-TargetSnapshot (Get-Item -LiteralPath $child)
+Assert-True ($probeSnapshot.LongestSuffix -eq '\sample.txt'.Length) 'The nested path length must include the separator.'
+$leafSnapshot = Get-TargetSnapshot (Get-Item -LiteralPath $file)
+Assert-True ($leafSnapshot.LongestSuffix -eq 0) 'A file contributes no descendant suffix.'
+$testBin = 'X:\$Recycle.Bin\fixture'
+
 $sessionOnly = Invoke-RecycleMain
 Assert-True ($sessionOnly.Status -eq 'SESSION_VERIFIED') 'Session check did not stop before target access.'
 $cases.Add('SessionOnly')
-
 
 # Set the same bound mode flags without reloading the real integrations.
 $operationMode = 'Inspect'
@@ -86,6 +92,9 @@ $inspection = Invoke-RecycleMain
 Assert-True ($inspection.Status -eq 'INSPECTED' -and $inspection.Evidence.UserTempScope -and
     $inspection.Evidence.FileCount -eq 1 -and $inspection.Evidence.DirectoryCount -eq 1 -and
     $inspection.Evidence.Bytes -eq 7 -and $inspection.Evidence.MetadataFingerprint -match '^[A-F0-9]{64}$') "Inspection failed. $($inspection.Message)"
+Assert-True ($inspection.Evidence.SourcePathChars -eq $file.Length -and
+    $inspection.Evidence.ProjectedRecyclePathChars -eq ($testBin.Length + 1 + 34 + '\sample.txt'.Length) -and
+    $inspection.Evidence.LimitIncludingTerminator -eq 260) 'Missing path evidence for inspection.'
 $cases.Add('InspectNamedTempChild')
 
 $operationMode = 'Snapshot'
@@ -100,6 +109,9 @@ $ExpectedMetadataFingerprint = $inspection.Evidence.MetadataFingerprint
 $validation = Invoke-RecycleMain
 Assert-True ($validation.Status -eq 'VALIDATED' -and $validation.Evidence.UserTempScope) "Validation failed. $($validation.Message)"
 $cases.Add('ValidateSameTempSnapshot')
+Assert-True ($validation.Evidence.SourcePathChars -eq $inspection.Evidence.SourcePathChars -and
+    $validation.Evidence.ProjectedRecyclePathChars -eq $inspection.Evidence.ProjectedRecyclePathChars) 'Validation path evidence drifted.'
+$cases.Add('InspectAndValidateBudgetAgree')
 $ValidateOnly = $false
 $ExpectedMetadataFingerprint = ''
 $snapshot = Get-TargetSnapshot (Get-Item -LiteralPath $child)

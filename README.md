@@ -2,7 +2,9 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-**1.3.1** manages a shared Windows deletion policy, Recycle Bin helper and quarantine tool for Codex, Claude Code, OpenCode, DeepSeek Harness, Antigravity and Qoder International.
+**1.3.2** manages a shared Windows deletion policy, Recycle Bin helper and quarantine tool for Codex, Claude Code, OpenCode, DeepSeek Harness, Antigravity and Qoder International.
+
+**Ordinary cleanup defaults to the Recycle Bin (Mode B).** Quarantine (Mode A) requires an explicit request. The helper checks the longest source and projected Recycle Bin paths before making a request and leaves oversized targets in place.
 
 ## Check the profile first
 
@@ -53,8 +55,8 @@ Antigravity uses `~/.gemini/GEMINI.md`. See the [rules documentation](https://an
 
 | Request | Mode | Recovery and space |
 |---|---|---|
+| Delete, clean or remove | B (default), check identity, capacity and paths before requesting the current user's Recycle Bin | Verify recovery evidence before reporting success. No space freed |
 | Explicit quarantine | A, move to a same-volume `.deletion-quarantine` batch | Recoverable, no space freed |
-| Delete, clean or remove | B, use the current user's Recycle Bin after identity, capacity and evidence checks | Recoverable, no space freed |
 | Delete permanently or free disk space | C, review the exact selection and irreversible impact before confirming | Bypasses the Recycle Bin, no recovery by the agent |
 
 New conversations start with protection on. Direct commands include “Query file deletion safety rules status”, “Disable file deletion safety rules” and “Enable file deletion safety rules”. Questions, quotations, negatives and ambiguous language do not switch the state. A change only affects operations that have not started. It remains local to the conversation and is never stored on disk. New sessions and uncertain restored sessions default to on. Other permissions and project rules still apply.
@@ -129,6 +131,8 @@ After verifying the installed helper against its adjacent policy pin, use a sepa
 | `-InspectOnly -LiteralPath <one absolute path>` | `INSPECTED` | Read counts, sizes, metadata fingerprint and volume capacity without verifying an authorization snapshot |
 | `-ValidateOnly` with expected type, counts, size and protected roots | `VALIDATED` | Validate the snapshot and environment, returning a fingerprint for the reviewed request |
 
+Inspection and validation report `SourcePathChars` and `ProjectedRecyclePathChars` in `Evidence`. Both count UTF-16 code units for the longest path across all descendants, including empty directories. The helper conservatively applies the [traditional Windows path limit](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation) and reserves one unit for the terminator, leaving 259 available. Passing this check cannot guarantee recovery.
+
 For user Temp children use the same path and `-AllowUserTemp` for inspection, validation and execution. Check `Evidence.UserTempScope`. Actual recycling still requires the card, proper authorization, a compatible same-volume fixture and the exact fingerprint. Only `RECYCLED_VERIFIED` with complete recovery evidence counts as success. A changed helper hash requires a fresh compatibility check. Metadata fingerprints do not hash file contents.
 
 ### Troubleshooting
@@ -144,6 +148,7 @@ For user Temp children use the same path and `-AllowUserTemp` for inspection, va
 | `PROTECTED_TARGET` / `TEMP_SCOPE_MISMATCH` | Check the protected root or the selected user Temp child |
 | `NON_INTERACTIVE_SESSION` / `EXPLORER_NOT_FOUND` / `SESSION_MISMATCH` / `IDENTITY_MISMATCH` / `IDENTITY_UNVERIFIABLE` | This environment cannot automate recycling. No files were moved. Use File Explorer manually or explicitly choose quarantine |
 | `TEMP_ITEM_UNAVAILABLE` | Keep the open or inaccessible file. The short exclusive read-only probe cannot prove a file is no longer needed |
+| `RECYCLE_PATH_TOO_LONG` | At least one length reached 260. Keep the original and report both lengths. Never switch automatically to quarantine or permanent deletion |
 | `SAFETY_INCIDENT` | The original disappeared without sufficient recovery evidence. Stop cleanup and check recovery options |
 
 ## Getting the package and using earlier scripts
